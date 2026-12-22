@@ -112,6 +112,16 @@ function style() {
       },
       streetNames('nombres-calles', { source: 'mapa', 'source-layer': 'transportation_name', filter: ['!', kind('path')] }),
       streetNames('nombres-agregados', { source: 'nombres' }, 14.5),
+      { /* Número de la ruta: 5, 115-CH, K-60… */
+        id: 'rutas', type: 'symbol', source: 'mapa', 'source-layer': 'transportation_name', minzoom: 7,
+        filter: ['all', ['has', 'ref'], kind('motorway', 'trunk', 'primary', 'secondary', 'tertiary'), ['<=', ['length', ['get', 'ref']], 8]],
+        layout: {
+          'symbol-placement': 'line', 'symbol-spacing': 420, 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-rotation-alignment': 'viewport', 'text-pitch-alignment': 'viewport',
+          'icon-image': 'ruta-numero', 'icon-text-fit': 'both', 'icon-text-fit-padding': [3, 6, 3, 6], 'icon-rotation-alignment': 'viewport', 'icon-pitch-alignment': 'viewport',
+          'symbol-sort-key': ['match', ['get', 'class'], 'motorway', 0, 'trunk', 1, 'primary', 2, 3]
+        },
+        paint: { 'text-color': '#FFFFFF' }
+      },
       places('servicios', kind('fuel', 'hospital', 'pharmacy', 'police', 'fire_station', 'college', 'school', 'stadium', 'railway'), 15),
       places('lugares', ['all', ['!', kind('fuel', 'hospital', 'pharmacy', 'police', 'fire_station', 'college', 'school', 'stadium', 'railway', ...HIDDEN)], ['<=', ['get', 'rank'], 20]], 16.2),
       {
@@ -288,7 +298,7 @@ function createMap() {
         bus.emit('map-follow');
       });
       created.on('style.load', () => {
-        addArrow(created);
+        addImages(created);
         drawRoute();
       });
       zoneLabels().then((list) => {
@@ -313,8 +323,8 @@ function createMap() {
   return creating;
 }
 
-/* Flecha de sentido único. Se dibuja aquí para no depender de otra imagen. */
-function addArrow(target) {
+/* Flecha de sentido único y placa de las rutas. Se dibujan aquí para no depender de otra imagen. */
+function addImages(target) {
   if (target.hasImage('sentido')) return;
   const size = 44;
   const brush = Object.assign(document.createElement('canvas'), { width: size, height: size }).getContext('2d');
@@ -323,6 +333,16 @@ function addArrow(target) {
   [[2, 17], [24, 17], [24, 8], [42, 22], [24, 36], [24, 27], [2, 27]].forEach(([x, y]) => brush.lineTo(x, y));
   brush.fill();
   target.addImage('sentido', brush.getImageData(0, 0, size, size), { pixelRatio: 2 });
+  brush.clearRect(0, 0, size, size);
+  brush.fillStyle = '#FFFFFF';
+  brush.beginPath();
+  brush.roundRect(0, 0, size, size, 12);
+  brush.fill();
+  brush.fillStyle = '#1B5FAF';
+  brush.beginPath();
+  brush.roundRect(3, 3, size - 6, size - 6, 9);
+  brush.fill();
+  target.addImage('ruta-numero', brush.getImageData(0, 0, size, size), { pixelRatio: 2, stretchX: [[14, 30]], stretchY: [[14, 30]], content: [6, 6, 38, 38] });
 }
 
 function createCar() {

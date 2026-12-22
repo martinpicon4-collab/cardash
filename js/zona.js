@@ -1,10 +1,12 @@
-/* CarDash: zona descargada (Talca, Linares y alrededores). Mapa, direcciones y rutas que funcionan sin conexión.
+/* CarDash: zona descargada (Región del Maule y sus bordes). Mapa, direcciones y rutas que funcionan sin conexión.
    Datos: OpenStreetMap y Overture Maps (calles y lugares), OpenAddresses (direcciones) y OpenFreeMap (mapa). */
 
+import { bus } from './config.js';
+
 /* Al renovar los archivos de data/, sube este número para descartar la copia anterior. */
-const DATA_CACHE = 'datos-cardash-2';
+const DATA_CACHE = 'datos-cardash-3';
 const FILES = { calles: './data/maule/calles.bin', lugares: './data/maule/lugares.bin', mapa: './data/maule/mapa.bin' };
-export const ZONE_BOX = { west: -71.8, south: -35.95, east: -71.45, north: -35.34 };
+export const ZONE_BOX = { west: -72.9, south: -36.62, east: -70.25, north: -34.62 };
 
 const RAD = Math.PI / 180;
 const METERS = 6371008.8 * RAD; // metros por grado de latitud
@@ -30,11 +32,6 @@ export async function savedFile(path) {
   return response;
 }
 
-async function dropOldData() {
-  const names = await caches.keys();
-  await Promise.all(names.filter((name) => name.startsWith('datos-cardash-') && name !== DATA_CACHE).map((name) => caches.delete(name)));
-}
-
 const unzip = (data) => new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip')));
 
 const pending = {};
@@ -53,27 +50,79 @@ function once(name, load) {
 
 const readJson = async (name) => unzip(await (await savedFile(FILES[name])).arrayBuffer()).json();
 const loadStreets = () => once('calles', async () => {
-  streets = buildGraph(await readJson('calles'));
+  streets = await buildGraph(await readJson('calles'));
   return streets;
 });
 const loadPlaces = () => once('lugares', async () => buildIndex(await readJson('lugares')));
-const loadTiles = () => once('mapa', async () => {
-  const data = await (await savedFile(FILES.mapa)).arrayBuffer();
-  const size = new DataView(data).getUint32(0, true);
-  return { data, start: 4 + size, index: JSON.parse(new TextDecoder().decode(new Uint8Array(data, 4, size))) };
-});
+const loadTiles = () => once('mapa', () => readJson('mapa'));
 
-export async function loadZone() {
-  const results = await Promise.allSettled([loadStreets(), loadPlaces(), loadTiles()]);
-  if ('caches' in window) dropOldData().catch(() => undefined);
-  return results.every((r) => r.status === 'fulfilled');
+/* El mapa viene en partes, ordenadas desde Talca hacia afuera. Cada una se guarda apenas llega: si la descarga
+   se corta, sigue donde quedó. Al leerlas no se cargan completas en memoria. */
+const partPath = (i) => `./data/maule/mapa-${i}.bin`;
+const parts = new Map();
+
+async function savedPart(i) {
+  if (!parts.has(i)) {
+    const cache = await caches.open(DATA_CACHE);
+    const hit = await cache.match(new URL(partPath(i), document.baseURI).href);
+    if (!hit) return null;
+    parts.set(i, await hit.blob());
+  }
+  return parts.get(i);
 }
 
-/* Una tesela del mapa guardado, o null si está fuera de la zona. */
+async function savePart(i) {
+  if (await savedPart(i)) return;
+  const url = new URL(partPath(i), document.baseURI).href;
+  const response = await fetch(url);
+  if (!response.ok) throw new Error('Se interrumpió la descarga del mapa.');
+  const cache = await caches.open(DATA_CACHE);
+  try {
+    await cache.put(url, response);
+  } catch (error) {
+    throw new Error('No hay espacio para guardar el mapa en el iPhone.');
+  }
+  await savedPart(i);
+}
+
+/* Avance de la descarga, en bytes de mapa. */
+export const zoneState = { ready: false, busy: false, saved: 0, total: 0, error: '' };
+
+function report(changes) {
+  Object.assign(zoneState, changes);
+  bus.emit('zone', zoneState);
+}
+
+/* Guarda todo lo que falte. La copia anterior se borra solo cuando la nueva está completa. */
+export async function loadZone() {
+  if (zoneState.busy || zoneState.ready) return zoneState.ready;
+  report({ busy: true, error: '' });
+  try {
+    await Promise.all([loadStreets(), loadPlaces(), loadTiles()]);
+    const { parts: sizes } = await loadTiles();
+    const total = sizes.reduce((sum, size) => sum + size, 0);
+    let saved = 0;
+    for (let i = 0; i < sizes.length; i += 1) {
+      report({ saved, total });
+      await savePart(i);
+      saved += sizes[i];
+    }
+    report({ ready: true, saved, total });
+    const names = await caches.keys();
+    await Promise.all(names.filter((name) => name.startsWith('datos-cardash-') && name !== DATA_CACHE).map((name) => caches.delete(name)));
+  } catch (error) {
+    report({ error: /mapa/.test(error.message) ? error.message : 'Se interrumpió la descarga del mapa.' });
+  }
+  report({ busy: false });
+  return zoneState.ready;
+}
+
+/* Una tesela del mapa guardado, o null si está fuera de la zona o aún no se descarga. */
 export async function zoneTile(z, x, y) {
-  const { data, start, index } = await loadTiles();
-  const entry = index[`${z}/${x}/${y}`];
-  return entry ? unzip(new Uint8Array(data, start + entry[0], entry[1])).arrayBuffer() : null;
+  const { tiles } = await loadTiles();
+  const entry = tiles[`${z}/${x}/${y}`];
+  const part = entry && await savedPart(entry[0]);
+  return part ? unzip(part.slice(entry[1], entry[1] + entry[2])).arrayBuffer() : null;
 }
 
 /* ---------- Búsqueda ---------- */
@@ -86,10 +135,11 @@ const words = (text) => String(text).normalize('NFD').replace(/[\u0300-\u036f]/g
 /* Las cifras deben coincidir completas; las palabras, desde el comienzo. */
 const hasWord = (list, wanted) => list.some((w) => (/^\d/.test(wanted) ? w === wanted : w.startsWith(wanted)));
 
-function buildIndex({ streets, places }) {
+function buildIndex({ streets, places, towns }) {
   return {
     streets: streets.map(([name, town, x, y, data]) => ({ name, town, x, y, data, words: words(name), town_: words(town) })),
-    places: places.map(([name, address, x, y, kind]) => ({ name, address, lon: x / 1e5, lat: y / 1e5, kind, words: words(name), extra: words(address) }))
+    places: places.map(([name, address, x, y, kind]) => ({ name, address, lon: x / 1e5, lat: y / 1e5, kind, words: words(name), extra: words(address) })),
+    towns: towns.map(([name, level, x, y]) => ({ name, level, lon: x / 1e5, lat: y / 1e5, words: words(name) }))
   };
 }
 
@@ -104,6 +154,8 @@ function houses(street) {
   }
   return list;
 }
+
+const TOWN_KIND = ['Ciudad', 'Ciudad', 'Pueblo', 'Sector', 'Localidad'];
 
 const place = (name, address, point) => ({ id: `z${Math.round(point.lon * 1e5)}${Math.round(point.lat * 1e5)}`, name, address, lat: point.lat, lon: point.lon });
 
@@ -175,6 +227,16 @@ async function matchCorner(text, near) {
   return found.filter((p, i) => !found.slice(0, i).some((q) => distance(q, p) < 150));
 }
 
+/* Ciudades, pueblos y sectores, del más importante al más pequeño. */
+function matchTowns(index, tokens, near) {
+  const wanted = tokens.filter((t) => !SKIP.has(t));
+  if (!wanted.length) return [];
+  return index.towns.filter((town) => wanted.every((t) => hasWord(town.words, t))).map((town) => {
+    const spare = town.words.filter((w) => !SKIP.has(w)).length - wanted.length;
+    return { ...place(town.name, TOWN_KIND[town.level] || 'Sector', town), score: (spare ? 2500 * spare : -60000) + town.level * 1500 + Math.min(20000, distance(near, town)) / 4 };
+  });
+}
+
 export async function searchZone(text, near, limit = 8) {
   const from = inZone(near) ? near : { lat: -35.4264, lon: -71.6554 };
   const index = await loadPlaces();
@@ -185,6 +247,7 @@ export async function searchZone(text, near, limit = 8) {
   const number = spot > 0 ? Number(tokens[spot]) : null;
   let found = [
     ...await matchCorner(text, from),
+    ...matchTowns(index, tokens, from),
     ...(number === null ? [] : matchStreets(index, tokens.filter((t, i) => i !== spot), from, number)),
     ...matchStreets(index, tokens, from, null),
     ...matchPlaces(index, tokens, from)
@@ -215,7 +278,10 @@ function distance(a, b) {
 const bearing = (ax, ay, bx, by) => (Math.atan2((bx - ax) * Math.cos(ay * RAD), by - ay) / RAD + 360) % 360;
 const turnBetween = (from, to) => ((to - from + 540) % 360) - 180;
 
-function buildGraph(raw) {
+/* Se arma por tandas para que la pantalla siga respondiendo. */
+const breathe = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+async function buildGraph(raw) {
   const count = raw.a.length;
   const nodes = raw.nodes.length / 2;
   const g = {
@@ -236,6 +302,7 @@ function buildGraph(raw) {
   g.points = new Float64Array(g.from[count] * 2);
   let read = 0;
   for (let e = 0; e < count; e += 1) {
+    if (e % 6000 === 5999) await breathe();
     let write = g.from[e] * 2;
     const push = (lon, lat) => { g.points[write] = lon; g.points[write + 1] = lat; write += 2; };
     const [a, b] = [raw.a[e], raw.b[e]];
@@ -370,7 +437,7 @@ export async function roadAt(position) {
   if (!inZone(position)) return null;
   const g = await loadStreets();
   const hit = snap(g, position, { heading: position.speed > 8 ? position.heading : null });
-  return hit && hit.off < 30 ? { name: roadName(g, hit.edge), limit: g.max[hit.edge] } : null;
+  return hit && hit.off < (position.speed > 7 ? 30 : 60) ? { name: roadName(g, hit.edge), limit: g.max[hit.edge] } : null;
 }
 
 /* ---------- Cálculo de rutas (A* sobre tramos, respeta sentidos y giros prohibidos) ---------- */

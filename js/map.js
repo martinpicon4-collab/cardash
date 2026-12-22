@@ -215,7 +215,7 @@ async function planRoute(from, to) {
       if (!navigator.onLine) throw error;
     }
   }
-  if (!navigator.onLine) throw new Error('Sin conexión solo hay rutas en Talca, Linares y alrededores.');
+  if (!navigator.onLine) throw new Error('Sin conexión solo hay rutas dentro de la Región del Maule.');
   return getRoute(from, to);
 }
 

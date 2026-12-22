@@ -11,7 +11,7 @@ import {
 import { connectSpotify, disconnectSpotify, finishLogin, refreshPlayback, resetListening, spotify, spotifyControls, watchPlayback } from './spotify.js';
 import { formatDistance, formatDuration, gps, nav, resetTrip, road, speedIn, tripStats, turnAround } from './map.js';
 import { mapView, saveFonts } from './mapview.js';
-import { inZone, loadZone, searchZone } from './zona.js';
+import { inZone, loadZone, searchZone, zoneState } from './zona.js';
 
 /* ---------- Utilidades ---------- */
 const plain = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[¿?¡!.,;:]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -889,12 +889,22 @@ function drawSpeed(box) {
     limit ? h('i', { class: 'limit', 'aria-label': `Límite ${speedIn(limit)}` }, String(speedIn(limit))) : null);
 }
 
+const zonePercent = () => Math.floor((zoneState.saved / zoneState.total) * 100);
+
+function zoneText() {
+  const size = `${Math.round(zoneState.total / 1e6)} MB`;
+  if (zoneState.ready) return `Región del Maule guardada en el iPhone (${size}).`;
+  if (zoneState.busy) return zoneState.total ? `Guardando: ${zonePercent()} % de ${size}. Deja CarDash abierto.` : 'Preparando la descarga…';
+  return zoneState.error || 'Falta guardar el mapa.';
+}
+
 function mapNote() {
   if (mapView.failed) return 'No se pudo cargar el mapa. Cierra y abre CarDash con conexión.';
   if (nav.state === 'loading') return 'Calculando la ruta…';
   if (nav.state === 'error') return nav.error;
   if (gps.state === 'denied') return 'Permite la ubicación en Ajustes del iPhone';
   if (gps.state !== 'fix') return 'Buscando GPS…';
+  if (zoneState.busy && zoneState.total) return `Guardando el mapa: ${zonePercent()} %`;
   if (mapView.tilesFailed && !inZone(gps.position)) return navigator.onLine ? 'Parte del mapa no se pudo cargar' : 'Sin conexión: falta el mapa de esta zona';
   return '';
 }
@@ -913,7 +923,7 @@ function mapOverlay() {
     note.hidden = !note.textContent;
     if (!note.hidden) street.hidden = true;
   };
-  const events = ['gps', 'gps-state', 'nav', 'nav-progress', 'network', 'map-tiles', 'road', 'data:settings'].map((name) => [name, draw]);
+  const events = ['gps', 'gps-state', 'nav', 'nav-progress', 'network', 'map-tiles', 'road', 'zone', 'data:settings'].map((name) => [name, draw]);
   return { speed, note, street, card, draw, events };
 }
 
@@ -1223,7 +1233,8 @@ function ajustes(body) {
         field('siri', 'Atajo del módulo Voz', 'Opcional. Por ejemplo, uno que use «Dictar texto».')));
     } else {
       fill(body, h('div', { class: 'list' },
-        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.3.1. Las versiones nuevas se instalan solas al abrir la app.'),
+        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.4.0. Las versiones nuevas se instalan solas al abrir la app.'),
+        row('Mapa sin conexión', zoneState.ready || zoneState.busy ? null : button({ label: 'Continuar', onclick: loadZone }), zoneText()),
         row('Exportar respaldo', button({ label: 'Exportar', onclick: saveBackup }), 'Incluye contactos y direcciones. Guárdalo en un lugar privado.'),
         row('Importar respaldo', button({
           label: 'Importar',
@@ -1246,8 +1257,8 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.3.1. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
-      h('p', { class: 'muted small', style: 'margin-top:6px' }, 'Mapa y calles: © colaboradores de OpenStreetMap (ODbL), © OpenMapTiles, OpenFreeMap y Overture Maps. Edificios: OpenStreetMap, Microsoft y Google Open Buildings (ODbL). Direcciones y nombres agregados: OpenAddresses (CC BY 4.0). Rutas fuera de Talca y Linares: OSRM. Mapa dibujado con MapLibre.'));
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.4.0. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
+      h('p', { class: 'muted small', style: 'margin-top:6px' }, 'Mapa y calles: © colaboradores de OpenStreetMap (ODbL), © OpenMapTiles, OpenFreeMap y Overture Maps. Edificios: OpenStreetMap, Microsoft y Google Open Buildings (ODbL). Direcciones y nombres agregados: OpenAddresses (CC BY 4.0). Rutas fuera de la Región del Maule: OSRM. Mapa dibujado con MapLibre.'));
     }
   };
 
@@ -1259,7 +1270,7 @@ function ajustes(body) {
     if (tab === 'musica' && spotify.connected !== wasConnected) draw();
     wasConnected = spotify.connected;
   };
-  return subscriptions([['data:places', redraw], ['gps-state', redraw], ['spotify', redrawSpotify]]);
+  return subscriptions([['data:places', redraw], ['gps-state', redraw], ['spotify', redrawSpotify], ['zone', () => { if (tab === 'datos') draw(); }]]);
 }
 
 async function completeLogin(address) {
@@ -1472,7 +1483,11 @@ async function start() {
   wakeLock.set(settings().wakeLock);
   gps.start();
   /* El mapa de la zona se guarda completo en el iPhone para usarlo sin conexión. */
-  Promise.all([loadZone(), saveFonts()]).then(([ready]) => { if (ready) navigator.storage?.persist?.().catch(() => undefined); });
+  navigator.storage?.persist?.().catch(() => undefined);
+  saveFonts().then(loadZone);
+  /* Si la descarga del mapa se cortó, sigue al volver la conexión o al abrir la app otra vez. */
+  window.addEventListener('online', loadZone);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') loadZone(); });
   await spotifyReturn();
 }
 
