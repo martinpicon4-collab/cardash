@@ -1,5 +1,6 @@
 /* CarDash: servicios. Clima, búsqueda, rutas, enlaces a otras apps, radio, archivos .vcf/.ics, voz y pantalla activa. */
 
+import { inZone, poiZone, searchZone } from './zona.js';
 import { bus, store, uid } from './config.js';
 
 /* ---------- Red ---------- */
@@ -135,20 +136,31 @@ async function nominatim(params) {
   return places;
 }
 
-/* near favorece los resultados cercanos, sin excluir los lejanos. */
-export function searchPlaces(text, near) {
+/* Primero se busca en la zona guardada. Si hay pocos resultados, se agregan los del resto del país.
+   near favorece los resultados cercanos, sin excluir los lejanos. */
+export async function searchPlaces(text, near) {
+  const local = !near || inZone(near) ? await searchZone(text, near).catch(() => []) : [];
+  if (local.length >= 3 || (local.length && !navigator.onLine)) return local;
   const params = { q: text.trim().slice(0, 200), limit: 8 };
   if (near) params.viewbox = box(near, 40);
-  return nominatim(params);
+  try {
+    const wide = await nominatim(params);
+    return [...local, ...wide.filter((p) => !local.some((q) => haversine(p, q) < 60))];
+  } catch (error) {
+    if (local.length) return local;
+    throw error;
+  }
 }
 
 export async function searchPoi(poi, near) {
-  let places = [];
+  let places = inZone(near) ? await poiZone(poi.id, near).catch(() => []) : [];
+  if (places.length >= 3 || (places.length && !navigator.onLine)) return places;
+  const local = places;
   for (const km of [4, 15]) {
     places = await nominatim({ q: poi.query, limit: 15, bounded: 1, viewbox: box(near, km) });
     if (places.length) break;
   }
-  return [...places].sort((a, b) => haversine(near, a) - haversine(near, b));
+  return [...local, ...places.filter((p) => !local.some((q) => haversine(p, q) < 60))].sort((a, b) => haversine(near, a) - haversine(near, b));
 }
 
 /* ---------- Rutas (OSRM) ---------- */
@@ -192,6 +204,12 @@ export function maneuverIcon({ type, modifier = 'straight' }) {
   if (modifier.includes('left')) return ['m-right', { mirror: true }];
   if (modifier.includes('right')) return ['m-right', {}];
   return ['m-straight', {}];
+}
+
+/* Añade el texto en español a los pasos calculados en el iPhone. */
+export function withText(route) {
+  route.steps.forEach((step) => { step.text = instruction({ name: step.name, maneuver: step }); });
+  return route;
 }
 
 export async function getRoute(from, to) {

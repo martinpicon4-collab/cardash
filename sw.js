@@ -1,6 +1,6 @@
 /* CarDash: service worker.
    Al publicar cambios, sube el número de VERSION para renovar la copia sin conexión. */
-const VERSION = 'cardash-1.1.3';
+const VERSION = 'cardash-1.2.0';
 
 const LOCAL_FILES = [
   './',
@@ -11,18 +11,18 @@ const LOCAL_FILES = [
   './js/config.js',
   './js/icons.js',
   './js/map.js',
+  './js/mapview.js',
   './js/services.js',
   './js/shell.js',
   './js/spotify.js',
+  './js/zona.js',
+  './vendor/maplibre/maplibre-gl.css',
+  './vendor/maplibre/maplibre-gl.mjs',
+  './vendor/maplibre/maplibre-gl-worker.mjs',
   './assets/icon.svg',
   './assets/icon-180.png',
   './assets/icon-192.png',
   './assets/icon-512.png'
-];
-
-const LEAFLET_FILES = [
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'
 ];
 
 const NETWORK_WAIT_MS = 4000;
@@ -31,8 +31,6 @@ self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(VERSION);
     await cache.addAll(LOCAL_FILES.map((url) => new Request(url, { cache: 'reload' })));
-    // Si el CDN falla, la app se instala igual y Leaflet se guarda en la siguiente carga.
-    await Promise.allSettled(LEAFLET_FILES.map((url) => cache.add(new Request(url, { mode: 'cors' }))));
     await self.skipWaiting();
   })());
 });
@@ -73,27 +71,13 @@ async function networkFirst(request) {
   }
 }
 
-/* Leaflet tiene versión fija: si ya está guardado, no se vuelve a descargar. */
-async function cacheFirst(request) {
-  const cache = await caches.open(VERSION);
-  const hit = await cache.match(request.url);
-  if (hit) return hit;
-  const response = await fetch(request);
-  if (response.ok) cache.put(request.url, response.clone());
-  return response;
-}
-
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
-  if (LEAFLET_FILES.includes(request.url)) {
-    event.respondWith(cacheFirst(request));
-    return;
-  }
   const url = new URL(request.url);
   const scope = new URL(self.registration.scope);
-  if (url.origin === scope.origin && url.pathname.startsWith(scope.pathname)) {
+  if (url.origin === scope.origin && url.pathname.startsWith(scope.pathname) && !url.pathname.includes('/data/')) {
     event.respondWith(networkFirst(request));
   }
-  // Mapas, clima, búsquedas y radios van directo a la red y no se guardan aquí.
+  // El mapa descargado (data/) lo guarda js/zona.js. Clima, búsquedas y radios van directo a la red.
 });

@@ -1,8 +1,8 @@
-/* CarDash: GPS en vivo, viaje, ruta activa y mapa Leaflet. */
+/* CarDash: GPS en vivo, viaje y ruta activa. El dibujo del mapa está en mapview.js. */
 
 import { bus, store, settings } from './config.js';
-import { getRoute, haversine } from './services.js';
-import { symbol } from './icons.js';
+import { getRoute, haversine, withText } from './services.js';
+import { inZone, roadAt, routeZone } from './zona.js';
 
 /* ---------- Unidades ---------- */
 export const speedIn = (kmh) => Math.round(settings().unit === 'mph' ? kmh / 1.609344 : kmh);
@@ -169,12 +169,25 @@ export function resetTrip() {
 const OFF_ROUTE_M = 60;
 const ARRIVE_M = 35;
 
+/* Dentro de la zona descargada la ruta se calcula en el iPhone; fuera, la entrega OSRM. */
+async function planRoute(from, to) {
+  if (inZone(from) && inZone(to)) {
+    try {
+      return withText(await routeZone(from, to));
+    } catch (error) {
+      if (!navigator.onLine) throw error;
+    }
+  }
+  if (!navigator.onLine) throw new Error('Sin conexión solo hay rutas en Talca, Linares y alrededores.');
+  return getRoute(from, to);
+}
+
 export const nav = {
   destination: null,
   route: null,
   state: 'idle', // idle · preview · loading · active · error
   error: '',
-  progress: null, // {step, toManeuver, remaining, seconds, arrival}
+  progress: null, // {step, index, toManeuver, remaining, seconds, arrival, done, off, limit}
 
   choose(place) {
     Object.assign(nav, { destination: place, route: null, state: 'preview', error: '', progress: null });
@@ -192,7 +205,7 @@ export const nav = {
     Object.assign(nav, { state: 'loading', error: '' });
     bus.emit('nav');
     try {
-      const route = await getRoute(gps.position, destination);
+      const route = await planRoute(gps.position, destination);
       if (nav.destination !== destination) return;
       setRoute(route);
     } catch (error) {
@@ -255,7 +268,7 @@ function measure(position) {
   const total = along[along.length - 1];
   const done = route.line.length > 1 ? along[hit.index] + hit.t * (along[hit.index + 1] - along[hit.index]) : 0;
   const remaining = Math.max(0, total - done);
-  const step = route.steps.find((s) => s.type !== 'depart' && s.start > done + 8) || route.steps[route.steps.length - 1];
+  const step = route.steps.find((s) => !['depart', 'new name'].includes(s.type) && s.start > done + 8) || route.steps[route.steps.length - 1];
   const seconds = total > 0 ? route.duration * (remaining / total) : 0;
   nav.progress = {
     step,
@@ -263,7 +276,10 @@ function measure(position) {
     toManeuver: Math.max(0, step.start - done),
     remaining,
     seconds,
-    arrival: new Date(Date.now() + seconds * 1000)
+    arrival: new Date(Date.now() + seconds * 1000),
+    done,
+    off: hit.distance,
+    limit: (route.limits && route.limits[hit.index + 1]) || 0
   };
   return hit.distance;
 }
@@ -272,7 +288,7 @@ async function reroute(position) {
   const { destination } = nav;
   reroutedAt = Date.now();
   try {
-    const route = await getRoute(position, destination);
+    const route = await planRoute(position, destination);
     if (nav.destination === destination && nav.state === 'active') {
       setRoute(route);
       bus.emit('nav');
@@ -292,191 +308,62 @@ function trackRoute(position) {
     return;
   }
   offCount = off > OFF_ROUTE_M + position.accuracy ? offCount + 1 : 0;
-  if (offCount >= 3 && navigator.onLine && Date.now() - reroutedAt > 20000) reroute(position);
+  if (offCount >= 3 && Date.now() - reroutedAt > (inZone(position) ? 5000 : 20000)) reroute(position);
   bus.emit('nav-progress');
 }
 
-/* ---------- Mapa ---------- */
-const TILE_URL = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const ATTRIBUTION = '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · OSRM · <a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">Corregir</a>';
-
-/* Dibujo de fondo cuando no hay red: calles genéricas, sin ubicación real. */
-const FALLBACK = `<svg class="map-fallback" viewBox="0 0 400 300" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-  <rect width="400" height="300" fill="#E9EEE6"/><path d="M0 0H130V80L0 120Z" fill="#CDE8C8"/><path d="M270 190L400 150V300H240Z" fill="#CDE8C8"/>
-  <path d="M-10 250C80 220 120 280 210 310" stroke="#A9D4F5" stroke-width="34" fill="none"/>
-  <g stroke="#fff" fill="none" stroke-width="9"><path d="M60 -10L110 310M170 -10L200 310M300 -10L260 310M-10 60L410 20M-10 150L410 120M-10 210L410 230"/></g>
-  <path d="M-10 190C120 170 190 110 410 70" stroke="#FFC960" stroke-width="13" fill="none"/></svg>`;
-
-const root = document.createElement('div');
-root.className = 'map-host';
-root.innerHTML = FALLBACK;
-const canvas = document.createElement('div');
-root.append(canvas);
-
-let map = null;
-let marker = null;
-let routeLayer = null;
-let placesLayer = null;
-let arrow = null;
-let touches = 0;
-['touchstart', 'touchend', 'touchcancel'].forEach((name) => canvas.addEventListener(name, (event) => { touches = event.touches.length; }, { passive: true }));
-
-export const mapView = {
-  follow: true,
-  tilesFailed: false,
-
-  get ready() { return Boolean(map); },
-
-  /* El mapa es uno solo: se traslada entre el Dashboard y el módulo Mapas. */
-  mount(host, { offset = 0 } = {}) {
-    host.prepend(root);
-    if (!map && window.L) createMap();
-    mapView.offset = offset;
-    if (!map) return;
-    requestAnimationFrame(() => {
-      if (!root.isConnected) return;
-      map.invalidateSize({ animate: false });
-      if (mapView.follow) center(false, closeZoom());
-    });
-  },
-
-  recenter() {
-    mapView.follow = true;
-    center(false, closeZoom());
-    bus.emit('map-follow');
-  },
-
-  zoom(step) {
-    if (!map) return;
-    /* Con seguimiento activo el zoom mantiene al auto en el centro. */
-    if (mapView.follow && gps.last) center(true, Math.min(19, Math.max(3, map.getZoom() + step)));
-    else map.setZoom(map.getZoom() + step);
-  },
-
-  showPlaces(places, onPick) {
-    if (!map) return;
-    placesLayer.clearLayers();
-    places.forEach((place) => {
-      const pin = document.createElement('div');
-      pin.className = 'pin-poi';
-      pin.append(symbol('pin'));
-      window.L.marker([place.lat, place.lon], {
-        icon: window.L.divIcon({ html: pin, className: '', iconSize: [34, 34], iconAnchor: [17, 32] }),
-        title: place.name,
-        alt: place.name
-      }).on('click', () => onPick(place)).addTo(placesLayer);
-    });
-    if (places.length) {
-      mapView.follow = false;
-      bus.emit('map-follow');
-      const points = places.map((p) => [p.lat, p.lon]);
-      if (places.length > 1 && gps.position) points.push([gps.position.lat, gps.position.lon]);
-      fit(window.L.latLngBounds(points));
-    }
-  },
-
-  fitRoute() {
-    if (!map || !nav.route) return;
-    mapView.follow = false;
-    bus.emit('map-follow');
-    fit(window.L.latLngBounds(nav.route.line.map((p) => [p.lat, p.lon])));
+/* Punto y rumbo de la ruta a cierta distancia de su inicio. */
+export function alongRoute(meters) {
+  const { line } = nav.route;
+  const target = Math.min(Math.max(0, meters), along[along.length - 1]);
+  let [low, high] = [0, along.length - 1];
+  while (high - low > 1) {
+    const middle = (low + high) >> 1;
+    if (along[middle] <= target) low = middle;
+    else high = middle;
   }
-};
-
-function fit(bounds) {
-  /* Sin animación: Leaflet ignora cualquier otro movimiento mientras anima un cambio de zoom. */
-  map.fitBounds(bounds, { animate: false, paddingTopLeft: [mapView.offset + 30, 40], paddingBottomRight: [90, 40], maxZoom: 16 });
+  const t = (target - along[low]) / (along[high] - along[low] || 1);
+  return { lat: line[low].lat + (line[high].lat - line[low].lat) * t, lon: line[low].lon + (line[high].lon - line[low].lon) * t, index: low };
 }
 
-/* offset es el ancho que tapa el panel izquierdo; el auto se centra en lo que queda a la vista. */
-const closeZoom = () => (map.getZoom() < 15 ? 16 : map.getZoom());
+/* ---------- Calle actual ---------- */
+export const road = { name: '', limit: 0 };
+let roadAsked = 0;
 
-function center(animate, zoom) {
-  const here = gps.last;
-  if (!map || !here) return;
-  const level = zoom || map.getZoom();
-  const point = map.project([here.lat, here.lon], level).subtract([mapView.offset / 2, 0]);
-  map.setView(map.unproject(point, level), level, { animate });
-}
-
-function createMap() {
-  const { L } = window;
-  const start = gps.last;
-  map = L.map(canvas, { zoomControl: false, attributionControl: true, minZoom: 3, maxZoom: 19 })
-    .setView(start ? [start.lat, start.lon] : [-15, -65], start ? 16 : 3);
-  map.attributionControl.setPrefix(false);
-  const tiles = L.tileLayer(TILE_URL, { maxZoom: 19, attribution: ATTRIBUTION, referrerPolicy: 'strict-origin-when-cross-origin' }).addTo(map);
-  const failed = (value) => {
-    if (mapView.tilesFailed === value) return;
-    mapView.tilesFailed = value;
-    bus.emit('map-tiles');
-  };
-  tiles.on('tileerror', () => failed(true));
-  tiles.on('tileload', () => failed(false));
-
-  routeLayer = L.layerGroup().addTo(map);
-  placesLayer = L.layerGroup().addTo(map);
-
-  const me = document.createElement('div');
-  me.className = 'me';
-  me.innerHTML = '<svg viewBox="0 0 44 44" aria-hidden="true"><path d="M22 0L28.6 8.6H15.4Z" fill="#0A84FF" stroke="#fff" stroke-width="1.6"/></svg>';
-  arrow = me.firstElementChild;
-  marker = L.marker([0, 0], { icon: L.divIcon({ html: me, className: '', iconSize: [44, 44], iconAnchor: [22, 22] }), interactive: false, keyboard: false, zIndexOffset: 1000 });
-
-  map.on('dragstart', () => {
-    mapView.follow = false;
-    bus.emit('map-follow');
-  });
-  drawPosition();
-  drawRoute();
-}
-
-function drawPosition() {
-  const here = gps.last;
-  if (!map || !here) return;
-  marker.setLatLng([here.lat, here.lon]);
-  if (!map.hasLayer(marker)) marker.addTo(map);
-  const heading = gps.position && gps.position.heading;
-  arrow.style.display = Number.isFinite(heading) ? '' : 'none';
-  arrow.style.transform = `rotate(${heading || 0}deg)`;
-  arrow.parentElement.classList.toggle('stale', gps.state !== 'fix');
-}
-
-function drawRoute() {
-  if (!map) return;
-  const { L } = window;
-  routeLayer.clearLayers();
-  if (nav.route) {
-    const line = nav.route.line.map((p) => [p.lat, p.lon]);
-    L.polyline(line, { color: '#fff', weight: 11, opacity: 0.9, interactive: false }).addTo(routeLayer);
-    L.polyline(line, { color: '#0A6CFF', weight: 7, interactive: false }).addTo(routeLayer);
-  }
-  if (nav.destination) {
-    const pin = document.createElement('div');
-    pin.className = 'pin-poi';
-    pin.append(symbol('pin'));
-    L.marker([nav.destination.lat, nav.destination.lon], {
-      icon: L.divIcon({ html: pin, className: '', iconSize: [34, 34], iconAnchor: [17, 32] }), interactive: false, keyboard: false
-    }).addTo(routeLayer);
-  }
-}
-
-let located = false;
-bus.on('gps', () => {
-  drawPosition();
-  if (!map || touches > 0 || !mapView.follow || !root.isConnected || !root.offsetParent) return;
-  center(located, located ? undefined : closeZoom()); // la primera lectura acerca el mapa
-  located = true;
+bus.on('gps', async (position) => {
+  if (Date.now() - roadAsked < 1500) return;
+  roadAsked = Date.now();
+  const found = await roadAt(position).catch(() => null);
+  const next = found || { name: '', limit: 0 };
+  if (next.name === road.name && next.limit === road.limit) return;
+  Object.assign(road, next);
+  bus.emit('road');
 });
-bus.on('gps-state', drawPosition);
 
-let drawnRoute = null;
-let drawnDestination = null;
-bus.on('nav', () => {
-  if (nav.destination !== drawnDestination || nav.route !== drawnRoute) {
-    drawnDestination = nav.destination;
-    drawnRoute = nav.route;
-    if (nav.destination && placesLayer) placesLayer.clearLayers();
-    drawRoute();
+/* ---------- Avisos de voz ---------- */
+const spoken = { step: null, far: false, near: false };
+
+/* Dos avisos por maniobra: uno con anticipación y otro justo antes. */
+bus.on('nav-progress', () => {
+  if (nav.state !== 'active' || !nav.progress) return;
+  const { step, toManeuver } = nav.progress;
+  if (step !== spoken.step) Object.assign(spoken, { step, far: false, near: false });
+  if (step.type === 'arrive') return;
+  const speed = gps.speed || 0;
+  const nearAt = Math.max(45, speed * 1.6);
+  const farAt = speed > 75 ? 1000 : 300;
+  const text = step.text.charAt(0).toLowerCase() + step.text.slice(1);
+  if (!spoken.near && toManeuver <= nearAt) {
+    Object.assign(spoken, { far: true, near: true });
+    bus.emit('say', step.text);
+  } else if (!spoken.far && toManeuver <= farAt && toManeuver > nearAt * 1.5) {
+    spoken.far = true;
+    bus.emit('say', `En ${spokenDistance(toManeuver)}, ${text}`);
   }
 });
+
+function spokenDistance(meters) {
+  if (settings().unit === 'mph') return formatDistance(meters).replace('mi', 'millas');
+  if (meters > 950) return meters < 1500 ? 'un kilómetro' : `${Math.round(meters / 1000)} kilómetros`;
+  return `${Math.round(meters / 50) * 50} metros`;
+}

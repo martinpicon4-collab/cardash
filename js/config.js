@@ -32,8 +32,9 @@ export const DEFAULTS = {
     wakeLock: true,
     hour12: false,
     unit: 'km/h',
-    dashMap: 'waze',
-    navApp: 'waze',
+    guide: 'cardash',
+    view3d: true,
+    voiceGuide: true,
     spotifyClientId: '4db4ee896f3f441e84840b1b0292940d', // identificador público de la app de Spotify; no es una clave secreta
     listenUser: '', // usuario de ListenBrainz: muestra la canción aunque Spotify sea gratuito
     shortcuts: { play: 'CarDash Play', next: 'CarDash Siguiente', prev: 'CarDash Anterior', siri: '' }
@@ -104,8 +105,7 @@ function cleanSettings(raw) {
   if (!['dia', 'noche', 'auto'].includes(settings.theme)) settings.theme = 'dia';
   if (!['derecha', 'izquierda'].includes(settings.dockSide)) settings.dockSide = 'derecha';
   if (!['km/h', 'mph'].includes(settings.unit)) settings.unit = 'km/h';
-  if (!['waze', 'osm'].includes(settings.dashMap)) settings.dashMap = 'waze';
-  if (!['waze', 'cardash'].includes(settings.navApp)) settings.navApp = 'waze';
+  if (!['cardash', 'waze'].includes(settings.guide)) settings.guide = 'cardash';
   settings.spotifyClientId = settings.spotifyClientId.trim() || DEFAULTS.settings.spotifyClientId;
   settings.listenUser = settings.listenUser.trim().slice(0, 64);
   settings.dockApps = DEFAULTS.settings.dockApps.map((fallback, i) =>

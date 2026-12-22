@@ -9,7 +9,9 @@ import {
   POIS, cachedWeather, getWeather, haversine, links, maneuverIcon, openLink, parseIcs, parseVcf, radio, searchPlaces, searchPoi, voice, wakeLock, weatherInfo, cleanPhone
 } from './services.js';
 import { connectSpotify, disconnectSpotify, finishLogin, refreshPlayback, resetListening, spotify, spotifyControls, watchPlayback } from './spotify.js';
-import { formatDistance, formatDuration, gps, mapView, nav, resetTrip, speedIn, tripStats } from './map.js';
+import { formatDistance, formatDuration, gps, nav, resetTrip, road, speedIn, tripStats } from './map.js';
+import { mapView, saveFonts } from './mapview.js';
+import { inZone, loadZone, searchZone } from './zona.js';
 
 /* ---------- Utilidades ---------- */
 const plain = (text) => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[¿?¡!.,;:]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -112,13 +114,20 @@ async function setFixedPlace(kind) {
 
 /* Navega con la app elegida en Ajustes. Waze recibe las coordenadas y empieza a guiar de inmediato. */
 function navigateTo(place) {
-  if (settings().navApp === 'waze') {
+  if (settings().guide === 'waze') {
     openLink(links.waze(place));
     return;
   }
-  nav.choose(place);
-  openApp('mapas');
-  nav.start();
+  startGuide(place);
+}
+
+/* La voz debe empezar con un toque: iOS no deja hablar a una web que nadie ha tocado. */
+function startGuide(place) {
+  if (settings().voiceGuide) voice.speak('Calculando la ruta');
+  if (nav.destination !== place) nav.choose(place);
+  nav.start(); // antes de cambiar de pantalla: al salir de Mapas se descarta un destino sin iniciar
+  mapView.recenter();
+  showMain('dash');
 }
 
 async function goFixed(kind) {
@@ -871,45 +880,66 @@ function drawManeuver(card) {
     h('div', { class: 'eta' }, `Llegada ${formatTime(progress.arrival)} · ${formatDuration(progress.seconds)} · ${formatDistance(progress.remaining)}`));
 }
 
+/* Velocidad actual y límite de la calle, cuando el mapa lo conoce. */
 function drawSpeed(box) {
-  fill(box, h('b', {}, gps.speed === null ? '--' : String(speedIn(gps.speed))), h('span', {}, settings().unit));
+  const limit = (nav.state === 'active' && nav.progress && nav.progress.limit) || road.limit;
+  box.classList.toggle('over', Boolean(limit) && gps.speed !== null && gps.speed > limit + 5);
+  fill(box, h('div', {}, h('b', {}, gps.speed === null ? '--' : String(speedIn(gps.speed))), h('span', {}, settings().unit)),
+    limit ? h('i', { class: 'limit', 'aria-label': `Límite ${speedIn(limit)}` }, String(speedIn(limit))) : null);
 }
 
 function mapNote() {
-  if (!navigator.onLine) return 'Sin conexión: el mapa no está disponible';
-  if (!mapView.ready) return 'No se pudo cargar el mapa. Cierra y abre CarDash con conexión.';
+  if (mapView.failed) return 'No se pudo cargar el mapa. Cierra y abre CarDash con conexión.';
+  if (nav.state === 'loading') return 'Calculando la ruta…';
+  if (nav.state === 'error') return nav.error;
   if (gps.state === 'denied') return 'Permite la ubicación en Ajustes del iPhone';
   if (gps.state !== 'fix') return 'Buscando GPS…';
-  return mapView.tilesFailed ? 'Parte del mapa no se pudo cargar' : '';
+  if (mapView.tilesFailed && !inZone(gps.position)) return navigator.onLine ? 'Parte del mapa no se pudo cargar' : 'Sin conexión: falta el mapa de esta zona';
+  return '';
 }
 
 function mapOverlay() {
   const speed = h('div', { class: 'speed', 'aria-label': 'Velocidad actual' });
   const note = h('div', { class: 'map-note', role: 'status' });
   const card = h('div', { class: 'maneuver', hidden: true });
+  const street = h('div', { class: 'street ellipsis' });
   const draw = () => {
     drawSpeed(speed);
+    street.textContent = road.name;
+    street.hidden = !road.name || gps.state !== 'fix';
     drawManeuver(card);
     note.textContent = mapNote();
     note.hidden = !note.textContent;
+    if (!note.hidden) street.hidden = true;
   };
-  const events = ['gps', 'gps-state', 'nav', 'nav-progress', 'network', 'map-tiles', 'data:settings'].map((name) => [name, draw]);
-  return { speed, note, card, draw, events };
+  const events = ['gps', 'gps-state', 'nav', 'nav-progress', 'network', 'map-tiles', 'road', 'data:settings'].map((name) => [name, draw]);
+  return { speed, note, street, card, draw, events };
 }
+
+const voiceButton = () => button({
+  label: settings().voiceGuide ? 'Voz sí' : 'Voz no',
+  onclick: () => {
+    const on = !settings().voiceGuide;
+    saveSetting('voiceGuide', on);
+    if (on) voice.speak('Voz activada');
+    else window.speechSynthesis?.cancel();
+  }
+});
 
 function mapas(body) {
   let results = null; // null: sin búsqueda; lista: resultados
   let busy = '';
   let failure = '';
   let ticket = 0;
+  let stepsOpen = false;
   body.classList.add('flush', 'view-map');
   $('panel-title').hidden = true;
   document.querySelector('.panel-head').hidden = true;
 
-  const input = h('input', { type: 'search', placeholder: 'Buscar dirección o lugar', 'aria-label': 'Buscar dirección o lugar', enterKeyHint: 'search' });
+  const input = h('input', { type: 'search', placeholder: 'Buscar dirección o lugar', 'aria-label': 'Buscar dirección o lugar', enterKeyHint: 'search', oninput: () => suggest() });
   const chips = h('div', { class: 'chips' });
   const sheet = h('div', { class: 'nav-sheet' });
-  const { speed, note, card, draw: drawOverlay, events } = mapOverlay();
+  const { speed, note, street, card, draw: drawOverlay, events } = mapOverlay();
   card.style.position = 'static';
 
   const search = async (task) => {
@@ -933,8 +963,25 @@ function mapas(body) {
     draw();
   };
 
+  /* Mientras se escribe, sugiere lugares de la zona guardada, sin usar la red. */
+  const suggest = async () => {
+    const text = input.value.trim();
+    if (text.length < 3 || nav.state === 'active' || (gps.last && !inZone(gps.last))) return;
+    ticket += 1;
+    const mine = ticket;
+    const places = await searchZone(text, gps.last).catch(() => []);
+    if (mine !== ticket || !places.length) return;
+    if (nav.destination) nav.cancel();
+    results = places;
+    busy = '';
+    failure = '';
+    draw();
+  };
+
   const choose = (place) => {
     results = null;
+    ticket += 1;
+    input.blur();
     nav.choose(place);
     mapView.showPlaces([place], choose);
     mapView.showPlaces([], choose);
@@ -967,17 +1014,15 @@ function mapas(body) {
   const drawSheet = () => {
     const { destination, state, route, progress } = nav;
     if (destination) {
-      const openIn = h('div', { class: 'open-in', role: 'group', 'aria-label': 'Abrir en otra app' },
-        button({ label: 'Waze', onclick: () => openLink(links.waze(destination)) }),
-        button({ label: 'Google', onclick: () => openLink(links.googlemaps(destination)) }),
-        button({ label: 'Apple', onclick: () => openLink(links.applemaps(destination)) }));
       if (state === 'active') {
         fill(sheet,
           h('div', { class: 'item' }, h('div', { class: 'main' }, h('b', { class: 'ellipsis' }, destination.name)),
-            iconButton('Ver toda la ruta', 'route', () => mapView.fitRoute()),
             button({ label: 'Fin', kind: 'danger', onclick: clear })),
-          openIn,
-          h('div', { class: 'list' }, route.steps.slice(progress.index).map((step) => {
+          h('div', { class: 'open-in' },
+            button({ label: 'Ruta', onclick: () => mapView.fitRoute() }),
+            button({ label: stepsOpen ? 'Ocultar' : 'Pasos', onclick: () => { stepsOpen = !stepsOpen; drawSheet(); } }),
+            voiceButton()),
+          stepsOpen && h('div', { class: 'list' }, route.steps.slice(progress.index).map((step) => {
             const [name, options] = maneuverIcon(step);
             return h('div', { class: 'step' }, symbol(name, options), h('div', {}, step.text, step.distance ? h('div', { class: 'muted small' }, `Sigue ${formatDistance(step.distance)}`) : null));
           })));
@@ -988,18 +1033,18 @@ function mapas(body) {
         h('p', { class: 'muted small' }, [gps.position ? `${formatDistance(haversine(gps.position, destination))} en línea recta` : '', destination.address].filter(Boolean).join(' · ')),
         state === 'error' ? h('p', { role: 'alert', style: 'color:var(--bad);font-weight:600;margin-top:6px' }, nav.error) : null,
         h('div', { class: 'wrap', style: 'margin-top:8px' },
-          button({ label: 'Ir con Waze', kind: 'primary', onclick: () => openLink(links.waze(destination)) }),
+          button({ label: state === 'loading' ? 'Calculando…' : 'Iniciar ruta', kind: 'primary', disabled: state === 'loading', onclick: () => startGuide(destination) }),
           isFavorite(destination) ? null : iconButton('Guardar en Favoritos', 'star', () => saveFavorite(destination)),
           iconButton('Cerrar', 'close', clear)),
         h('div', { class: 'open-in' },
-          button({ label: state === 'loading' ? '…' : 'CarDash', disabled: state === 'loading', onclick: () => { mapView.recenter(); nav.start(); } }),
+          button({ label: 'Waze', onclick: () => openLink(links.waze(destination)) }),
           button({ label: 'Google', onclick: () => openLink(links.googlemaps(destination)) }),
           button({ label: 'Apple', onclick: () => openLink(links.applemaps(destination)) })));
       return;
     }
     if (busy || failure || results) {
       fill(sheet,
-        h('div', { class: 'item' }, h('div', { class: 'main' }, h('b', { role: 'status' }, busy || failure || (results.length ? `${results.length} resultados` : 'Sin resultados'))), iconButton('Cerrar', 'close', clear)),
+        h('div', { class: 'item' }, h('div', { class: 'main' }, h('b', { role: 'status' }, busy || failure || (results.length ? `${results.length} ${results.length === 1 ? 'resultado' : 'resultados'}` : 'Sin resultados'))), iconButton('Cerrar', 'close', clear)),
         results ? h('div', { class: 'list' }, results.map((p) => placeRow(p, 'pin'))) : null);
       return;
     }
@@ -1052,7 +1097,7 @@ function mapas(body) {
   };
 
   const panel = h('div', { class: 'nav-panel' }, card, searchBar, chips, sheet);
-  fill(body, panel, h('div', { class: 'map-tools' }, follow, iconButton('Acercar', 'plus', () => mapView.zoom(1)), iconButton('Alejar', 'minus', () => mapView.zoom(-1))), speed, note);
+  fill(body, panel, h('div', { class: 'map-tools' }, follow, iconButton('Acercar', 'plus', () => mapView.zoom(1)), iconButton('Alejar', 'minus', () => mapView.zoom(-1))), speed, street, note);
   mapView.mount(body, { offset: panel.offsetWidth + 10 });
   draw();
 
@@ -1061,6 +1106,7 @@ function mapas(body) {
     ['nav', draw],
     ['nav-progress', () => { if (nav.progress && nav.progress.index !== drawnStep) draw(); }],
     ['data:places', draw],
+    ['data:settings', drawSheet],
     ['map-follow', drawFollow]
   ]);
   return () => {
@@ -1112,8 +1158,9 @@ function ajustes(body) {
             oninput: (e) => { saveSetting('dimmer', Number(e.target.value)); amount.textContent = `${e.target.value} %`; }
           }), amount), 'Oscurece la pantalla solo con el tema Noche.'),
         row('Lado del dock', choice('dockSide', [['izquierda', 'Izquierda'], ['derecha', 'Derecha']])),
-        row('Navegar con', choice('navApp', [['waze', 'Waze'], ['cardash', 'CarDash']]), 'Para Casa, Trabajo, los eventos y los comandos de voz.'),
-        row('Mapa del Dashboard', choice('dashMap', [['waze', 'Waze'], ['osm', 'CarDash']]), 'Con una ruta de CarDash activa se muestra siempre el mapa con la ruta.'),
+        row('Navegar con', choice('guide', [['cardash', 'CarDash'], ['waze', 'Waze']]), 'Para los eventos y los comandos de voz.'),
+        row('Vista 3D', toggle('view3d', 'Vista 3D'), 'Desactívala para ver el mapa desde arriba.'),
+        row('Indicaciones por voz', toggle('voiceGuide', 'Indicaciones por voz')),
         [0, 1, 2].map((slot) => row(`Dock, posición ${slot + 1}`, h('select', {
           'aria-label': `App del dock ${slot + 1}`,
           onchange: (e) => {
@@ -1175,7 +1222,7 @@ function ajustes(body) {
         field('siri', 'Atajo del módulo Voz', 'Opcional. Por ejemplo, uno que use «Dictar texto».')));
     } else {
       fill(body, h('div', { class: 'list' },
-        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.1.3. Las versiones nuevas se instalan solas al abrir la app.'),
+        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.2.0. Las versiones nuevas se instalan solas al abrir la app.'),
         row('Exportar respaldo', button({ label: 'Exportar', onclick: saveBackup }), 'Incluye contactos y direcciones. Guárdalo en un lugar privado.'),
         row('Importar respaldo', button({
           label: 'Importar',
@@ -1198,7 +1245,8 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.1.3. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'));
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.2.0. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
+      h('p', { class: 'muted small', style: 'margin-top:6px' }, 'Mapa y calles: © colaboradores de OpenStreetMap (ODbL), © OpenMapTiles, OpenFreeMap y Overture Maps. Direcciones: OpenAddresses (CC BY 4.0). Rutas fuera de Talca y Linares: OSRM. Mapa dibujado con MapLibre.'));
     }
   };
 
@@ -1286,55 +1334,24 @@ function drawDashWeather() {
 
 const dashNow = nowPlaying($('dash-now'));
 
-/* El mapa incrustable oficial de Waze muestra un punto fijo: para seguir al auto se carga
-   otro encima, centrado en la nueva posición, y se retira el anterior cuando está listo. */
-const WAZE_MOVE_M = 250;
-const WAZE_WAIT_MS = 20000;
-const waze = { box: h('div', { class: 'waze-map' }), center: null, at: 0 };
-
-function loadWaze() {
-  const here = gps.last;
-  if (!here || !navigator.onLine) return;
-  if (waze.center && (haversine(waze.center, here) < WAZE_MOVE_M || Date.now() - waze.at < WAZE_WAIT_MS)) return;
-  waze.center = { lat: here.lat, lon: here.lon };
-  waze.at = Date.now();
-  const params = new URLSearchParams({ zoom: 16, lat: here.lat.toFixed(5), lon: here.lon.toFixed(5), pin: 1 });
-  const frame = h('iframe', { title: 'Mapa de Waze', src: `https://embed.waze.com/es/iframe?${params}` });
-  frame.addEventListener('load', () => {
-    if (!frame.isConnected) return;
-    frame.classList.add('ready');
-    setTimeout(() => {
-      while (frame.previousElementSibling) frame.previousElementSibling.remove();
-    }, 400);
-  });
-  waze.box.append(frame);
-}
-
-const wazeOpen = h('button', { class: 'waze-open', 'aria-label': 'Abrir Waze', onclick: () => openLink(links.waze()) }, appTile('waze'));
 const whereTo = h('button', { class: 'where-to', onclick: () => openApp('mapas') }, symbol('search'), '¿A dónde vas?');
+const endRoute = h('div', { class: 'end-route', hidden: true }, button({ label: 'Terminar ruta', kind: 'danger', onclick: () => nav.cancel() }));
 const mapsCover = h('button', { style: 'position:absolute;inset:0;z-index:3', 'aria-label': 'Abrir Mapas', onclick: () => openApp('mapas') });
 
 function drawDashMap() {
   if (currentView() !== 'dash') return;
-  const useWaze = settings().dashMap === 'waze' && nav.state !== 'active';
-  waze.box.hidden = !useWaze || !waze.center || !navigator.onLine;
-  $('dash-map').classList.toggle('with-waze', useWaze);
-  wazeOpen.hidden = !useWaze;
-  whereTo.hidden = !useWaze;
-  mapsCover.hidden = useWaze;
-  if (useWaze) {
-    loadWaze();
-    waze.box.hidden = !waze.center || !navigator.onLine;
-  } else if (!$('dash-map').querySelector('.map-host')) {
-    mapView.follow = true;
-    mapView.mount($('dash-map'));
+  const guiding = nav.state === 'active' || nav.state === 'loading' || nav.state === 'error';
+  whereTo.hidden = guiding;
+  endRoute.hidden = !guiding;
+  if (!$('dash-map').querySelector('.map-host')) {
+    mapView.mount($('dash-map'), { bottom: 86 });
+    mapView.recenter();
   }
   dashMap.draw();
-  if (useWaze && navigator.onLine && gps.state !== 'denied' && waze.center) dashMap.note.hidden = true;
 }
 
 function startDash() {
-  $('dash-map').append(waze.box, dashMap.card, dashMap.speed, dashMap.note, whereTo, wazeOpen, mapsCover);
+  $('dash-map').append(dashMap.card, dashMap.speed, dashMap.street, dashMap.note, whereTo, endRoute, mapsCover);
   $('dash-weather').addEventListener('click', () => openApp('clima'));
   dashMap.events.forEach(([name]) => bus.on(name, drawDashMap));
   bus.on('view', (name) => {
@@ -1435,9 +1452,10 @@ async function start() {
     firstFix = false;
     refreshWeather();
   });
+  bus.on('say', (text) => { if (settings().voiceGuide) voice.speak(text); });
   bus.on('arrived', (name) => {
     toast(`Llegaste a ${name}.`);
-    voice.speak(`Llegaste a ${name}`);
+    if (settings().voiceGuide) voice.speak(`Llegaste a ${name}`);
   });
   bus.on('network', (online) => { if (online && (currentView() === 'dash' || currentView() === 'clima')) refreshWeather(); });
   bus.on('radio', () => document.querySelectorAll('#pages [data-icon="reproduciendo"], #dock-apps [data-icon="reproduciendo"]')
@@ -1450,6 +1468,8 @@ async function start() {
   await safetyNotice();
   wakeLock.set(settings().wakeLock);
   gps.start();
+  /* El mapa de la zona se guarda completo en el iPhone para usarlo sin conexión. */
+  Promise.all([loadZone(), saveFonts()]).then(([ready]) => { if (ready) navigator.storage?.persist?.().catch(() => undefined); });
   await spotifyReturn();
 }
 
