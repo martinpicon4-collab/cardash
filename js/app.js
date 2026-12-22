@@ -156,18 +156,18 @@ function runShortcut(kind) {
 const media = {
   toggle() {
     if (radio.active) radio.stop();
-    else if (spotify.connected) spotifyControls.toggle();
+    else if (spotify.connected && !spotify.listening) spotifyControls.toggle();
     else if (radio.station) radio.play();
     else runShortcut('play');
   },
   next() {
     if (radio.active) radio.skip(1);
-    else if (spotify.connected) spotifyControls.next();
+    else if (spotify.connected && !spotify.listening) spotifyControls.next();
     else runShortcut('next');
   },
   prev() {
     if (radio.active) radio.skip(-1);
-    else if (spotify.connected) spotifyControls.prev();
+    else if (spotify.connected && !spotify.listening) spotifyControls.prev();
     else runShortcut('prev');
   }
 };
@@ -382,8 +382,8 @@ function nowPlaying(host) {
       detail = 'Spotify exige Premium para mostrar la canción.';
       action = openMusicSettings;
     } else if (spotify.connected || spotify.listening) {
-      heading = spotify.error ? 'Spotify' : spotify.loaded ? 'Nada en reproducción' : 'Spotify';
-      detail = spotify.error || (spotify.loaded ? 'Abre Spotify y pon una canción.' : 'Consultando…');
+      heading = spotify.error || !spotify.loaded ? 'Spotify' : spotify.listening ? 'Esperando la canción' : 'Nada en reproducción';
+      detail = spotify.error || (!spotify.loaded ? 'Consultando…' : spotify.listening ? 'ListenBrainz puede tardar varios minutos.' : settings().listenUser ? 'Abre Spotify y pon una canción.' : 'Si es gratuito, falta tu usuario de ListenBrainz.');
       action = () => openLink(links.spotify());
     }
 
@@ -405,8 +405,9 @@ function nowPlaying(host) {
     }
     const brand = h('span', { class: 'brand' }, spotifyLogo(), 'Spotify');
     let foot = null;
-    if (track) foot = h('div', { class: 'now-foot' }, brand, h('span', { class: 'muted ellipsis', role: 'status' }, spotify.error || track.device || (spotify.listening ? 'Vía ListenBrainz' : '')));
+    if (track) foot = h('div', { class: 'now-foot' }, brand, h('span', { class: 'muted ellipsis', role: 'status' }, spotify.error || track.device || (spotify.listening ? (track.playing ? 'Vía ListenBrainz' : 'Última canción, vía ListenBrainz') : '')));
     else if (!onRadio && spotify.free && !spotify.listening) foot = button({ label: 'Ver la canción gratis', kind: 'primary', onclick: openMusicSettings });
+    else if (!onRadio && spotify.connected && spotify.loaded && !settings().listenUser) foot = button({ label: 'Escribir mi usuario', kind: 'primary', onclick: openMusicSettings });
     else if (!onRadio && !spotify.connected && !spotify.listening) foot = button({ label: 'Conectar Spotify', kind: 'primary', onclick: startSpotify });
 
     host.classList.toggle('playing', radio.state === 'playing');
@@ -1222,7 +1223,7 @@ function ajustes(body) {
         field('siri', 'Atajo del módulo Voz', 'Opcional. Por ejemplo, uno que use «Dictar texto».')));
     } else {
       fill(body, h('div', { class: 'list' },
-        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.2.0. Las versiones nuevas se instalan solas al abrir la app.'),
+        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.2.1. Las versiones nuevas se instalan solas al abrir la app.'),
         row('Exportar respaldo', button({ label: 'Exportar', onclick: saveBackup }), 'Incluye contactos y direcciones. Guárdalo en un lugar privado.'),
         row('Importar respaldo', button({
           label: 'Importar',
@@ -1245,7 +1246,7 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.2.0. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.2.1. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
       h('p', { class: 'muted small', style: 'margin-top:6px' }, 'Mapa y calles: © colaboradores de OpenStreetMap (ODbL), © OpenMapTiles, OpenFreeMap y Overture Maps. Direcciones: OpenAddresses (CC BY 4.0). Rutas fuera de Talca y Linares: OSRM. Mapa dibujado con MapLibre.'));
     }
   };

@@ -17,11 +17,13 @@ export const spotify = {
   playback: null, // {id, title, artist, image, url, duration, progress, playing, device, at}
   error: '',
   loaded: false,
+  silent: false, // Spotify está conectado, pero no informa ninguna canción
 
   /* Spotify rechazó la cuenta por no ser Premium: no se vuelve a consultar hasta conectar otra vez. */
   get free() { return store.get('spotifyFree'); },
   get connected() { return !spotify.free && Boolean(store.get('spotifySession')); },
-  get listening() { return !spotify.connected && Boolean(settings().listenUser); },
+  /* ListenBrainz se usa siempre que Spotify no pueda decir qué suena. */
+  get listening() { return Boolean(settings().listenUser) && (!spotify.connected || spotify.silent); },
   get waitingLogin() { return Boolean(store.get('spotifyLogin')); },
 
   /* Esta dirección debe registrarse, idéntica, en el panel de desarrolladores de Spotify. */
@@ -57,7 +59,7 @@ export function disconnectSpotify() {
   store.set('spotifySession', null);
   store.set('spotifyLogin', null);
   store.set('spotifyFree', false);
-  Object.assign(spotify, { playback: null, error: '', loaded: false });
+  Object.assign(spotify, { playback: null, error: '', loaded: false, silent: false });
   changed();
 }
 
@@ -98,7 +100,7 @@ export async function finishLogin(address) {
   });
   store.set('spotifyFree', false);
   saveSession(data, login.clientId);
-  Object.assign(spotify, { error: '', loaded: false });
+  Object.assign(spotify, { error: '', loaded: false, silent: false });
   changed();
 }
 
@@ -182,24 +184,44 @@ function readPlayback(data) {
 
 let ticket = 0;
 
-/* Canción actual según ListenBrainz. Un usuario inexistente responde 404. */
+/* Un usuario inexistente responde 404. */
+async function requestListen(user, path) {
+  const response = await fetch(`${LISTEN_URL}/${encodeURIComponent(user)}/${path}`, { signal: AbortSignal.timeout(10000) });
+  if (response.status === 404) throw new Error(`ListenBrainz no conoce al usuario «${user}».`);
+  if (!response.ok) throw new Error('ListenBrainz no está disponible. Prueba más tarde.');
+  const { payload } = await response.json();
+  return payload.listens[0] || null;
+}
+
+/* La última canción es un dato opcional: ListenBrainz puede negarlo a algunas conexiones. Si falla, se espera 10 minutos. */
+let lastListenAfter = 0;
+
+async function lastListen(user) {
+  if (Date.now() < lastListenAfter) return null;
+  try {
+    return await requestListen(user, 'listens?count=1');
+  } catch (error) {
+    lastListenAfter = Date.now() + 600000;
+    return null;
+  }
+}
+
+/* Canción actual según ListenBrainz. */
 async function refreshListening() {
   const user = settings().listenUser;
   ticket += 1;
   const mine = ticket;
   const current = () => mine === ticket && spotify.listening && settings().listenUser === user;
   try {
-    const response = await fetch(`${LISTEN_URL}/${encodeURIComponent(user)}/playing-now`, { signal: AbortSignal.timeout(10000) });
-    if (response.status === 404) throw new Error(`ListenBrainz no conoce al usuario «${user}».`);
-    if (!response.ok) throw new Error('ListenBrainz no está disponible. Prueba más tarde.');
-    const { payload } = await response.json();
+    /* ListenBrainz consulta Spotify cada cierto tiempo: si no tiene la canción actual, se muestra la última. */
+    const now = await requestListen(user, 'playing-now');
+    const listen = now || await lastListen(user);
     if (!current()) return;
-    const listen = payload.listens[0];
     const track = listen && listen.track_metadata;
     const extra = (track && track.additional_info) || {};
     const link = [extra.spotify_id, extra.origin_url].find((url) => /^https:\/\/open\.spotify\.com\//.test(url)) || '';
     spotify.playback = track ? {
-      id: link, title: track.track_name, artist: track.artist_name, image: '', duration: 0, progress: 0, playing: true, device: '', at: Date.now()
+      id: link, title: track.track_name, artist: track.artist_name, image: '', duration: 0, progress: 0, playing: Boolean(now), device: '', at: Date.now()
     } : null;
     spotify.error = '';
     spotify.loaded = true;
@@ -211,9 +233,10 @@ async function refreshListening() {
 }
 
 export function resetListening() {
+  lastListenAfter = 0;
   ticket += 1;
   lastPoll = 0;
-  Object.assign(spotify, { playback: null, error: '', loaded: false });
+  Object.assign(spotify, { playback: null, error: '', loaded: false, silent: false });
   changed();
 }
 
@@ -225,11 +248,22 @@ export async function refreshPlayback() {
     const response = await request('GET', '?additional_types=track,episode');
     const data = response.status === 204 ? null : await response.json();
     if (mine !== ticket || !spotify.connected) return;
-    spotify.playback = data ? readPlayback(data) : null;
+    const playback = data ? readPlayback(data) : null;
+    spotify.silent = !playback;
+    if (spotify.listening) {
+      await refreshListening();
+      return;
+    }
+    spotify.playback = playback;
     spotify.error = '';
     spotify.loaded = true;
   } catch (error) {
     if (mine !== ticket) return;
+    spotify.silent = true;
+    if (spotify.listening) {
+      await refreshListening();
+      return;
+    }
     spotify.error = error.message;
   }
   changed();
@@ -278,8 +312,8 @@ export function watchPlayback(visible) {
     const wait = spotify.listening ? LISTEN_POLL_MS : POLL_MS;
     if (Date.now() - lastPoll < (ended ? 1500 : wait)) return;
     lastPoll = Date.now();
-    if (spotify.listening) refreshListening();
-    else refreshPlayback();
+    if (spotify.connected) refreshPlayback();
+    else refreshListening();
   }, 500);
   document.addEventListener('visibilitychange', () => { lastPoll = 0; });
   bus.on('view', () => { lastPoll = 0; });
