@@ -405,7 +405,7 @@ function nowPlaying(host) {
     }
     const brand = h('span', { class: 'brand' }, spotifyLogo(), 'Spotify');
     let foot = null;
-    if (track) foot = h('div', { class: 'now-foot' }, brand, h('span', { class: 'muted ellipsis', role: 'status' }, spotify.error || track.device || (spotify.listening ? (track.playing ? 'Vía ListenBrainz' : 'Última canción, vía ListenBrainz') : '')));
+    if (track) foot = h('div', { class: 'now-foot' }, brand, h('span', { class: 'muted ellipsis', role: 'status' }, spotify.error || track.device || (spotify.listening ? (track.playing ? 'Vía ListenBrainz' : 'Última canción') : '')));
     else if (!onRadio && spotify.free && !spotify.listening) foot = button({ label: 'Ver la canción gratis', kind: 'primary', onclick: openMusicSettings });
     else if (!onRadio && spotify.connected && spotify.loaded && !settings().listenUser) foot = button({ label: 'Escribir mi usuario', kind: 'primary', onclick: openMusicSettings });
     else if (!onRadio && !spotify.connected && !spotify.listening) foot = button({ label: 'Conectar Spotify', kind: 'primary', onclick: startSpotify });
@@ -1223,7 +1223,7 @@ function ajustes(body) {
         field('siri', 'Atajo del módulo Voz', 'Opcional. Por ejemplo, uno que use «Dictar texto».')));
     } else {
       fill(body, h('div', { class: 'list' },
-        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.2.1. Las versiones nuevas se instalan solas al abrir la app.'),
+        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.2.2. Las versiones nuevas se instalan solas al abrir la app.'),
         row('Exportar respaldo', button({ label: 'Exportar', onclick: saveBackup }), 'Incluye contactos y direcciones. Guárdalo en un lugar privado.'),
         row('Importar respaldo', button({
           label: 'Importar',
@@ -1246,7 +1246,7 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.2.1. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.2.2. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
       h('p', { class: 'muted small', style: 'margin-top:6px' }, 'Mapa y calles: © colaboradores de OpenStreetMap (ODbL), © OpenMapTiles, OpenFreeMap y Overture Maps. Direcciones: OpenAddresses (CC BY 4.0). Rutas fuera de Talca y Linares: OSRM. Mapa dibujado con MapLibre.'));
     }
   };

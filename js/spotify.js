@@ -9,6 +9,7 @@ const AUTH_URL = 'https://accounts.spotify.com/authorize';
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
 const API_URL = 'https://api.spotify.com/v1/me/player';
 const SCOPES = 'user-read-playback-state user-modify-playback-state';
+const COVER_URL = 'https://open.spotify.com/oembed';
 const LISTEN_URL = 'https://api.listenbrainz.org/1/user';
 const POLL_MS = 5000;
 const LISTEN_POLL_MS = 15000;
@@ -206,6 +207,23 @@ async function lastListen(user) {
   }
 }
 
+/* Carátula pública de la canción. No necesita cuenta ni Premium. */
+const covers = new Map();
+
+async function coverOf(link) {
+  if (!link) return '';
+  if (!covers.has(link)) {
+    try {
+      const response = await fetch(`${COVER_URL}?url=${encodeURIComponent(link)}`, { signal: AbortSignal.timeout(8000) });
+      const image = response.ok ? (await response.json()).thumbnail_url : '';
+      covers.set(link, /^https:/.test(image) ? image : '');
+    } catch (error) {
+      return ''; // sin red: se intenta de nuevo en la próxima consulta
+    }
+  }
+  return covers.get(link);
+}
+
 /* Canción actual según ListenBrainz. */
 async function refreshListening() {
   const user = settings().listenUser;
@@ -220,8 +238,10 @@ async function refreshListening() {
     const track = listen && listen.track_metadata;
     const extra = (track && track.additional_info) || {};
     const link = [extra.spotify_id, extra.origin_url].find((url) => /^https:\/\/open\.spotify\.com\//.test(url)) || '';
+    const image = await coverOf(link);
+    if (!current()) return;
     spotify.playback = track ? {
-      id: link, title: track.track_name, artist: track.artist_name, image: '', duration: 0, progress: 0, playing: Boolean(now), device: '', at: Date.now()
+      id: link, title: track.track_name, artist: track.artist_name, image, duration: 0, progress: 0, playing: Boolean(now), device: '', at: Date.now()
     } : null;
     spotify.error = '';
     spotify.loaded = true;
