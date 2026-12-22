@@ -13,12 +13,16 @@ const COVER_URL = 'https://open.spotify.com/oembed';
 const LISTEN_URL = 'https://api.listenbrainz.org/1/user';
 const POLL_MS = 5000;
 const LISTEN_POLL_MS = 15000;
+const SILENT_POLL_MS = 60000; // Spotify no informó nada: se le vuelve a preguntar con menos frecuencia
+const RECENT_MS = 10 * 60000; // una canción anterior a esto ya no se muestra como la actual
 
 export const spotify = {
   playback: null, // {id, title, artist, image, url, duration, progress, playing, device, at}
   error: '',
   loaded: false,
   silent: false, // Spotify está conectado, pero no informa ninguna canción
+  report: '', // última respuesta de Spotify, para mostrarla en Ajustes
+  before: null, // {title, minutes}: última canción informada por ListenBrainz cuando ya no es reciente
 
   /* Spotify rechazó la cuenta por no ser Premium: no se vuelve a consultar hasta conectar otra vez. */
   get free() { return store.get('spotifyFree'); },
@@ -187,7 +191,7 @@ let ticket = 0;
 
 /* Un usuario inexistente responde 404. */
 async function requestListen(user, path) {
-  const response = await fetch(`${LISTEN_URL}/${encodeURIComponent(user)}/${path}`, { signal: AbortSignal.timeout(10000) });
+  const response = await fetch(`${LISTEN_URL}/${encodeURIComponent(user)}/${path}`, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
   if (response.status === 404) throw new Error(`ListenBrainz no conoce al usuario «${user}».`);
   if (!response.ok) throw new Error('ListenBrainz no está disponible. Prueba más tarde.');
   const { payload } = await response.json();
@@ -235,13 +239,15 @@ async function refreshListening() {
     const now = await requestListen(user, 'playing-now');
     const listen = now || await lastListen(user);
     if (!current()) return;
-    const track = listen && listen.track_metadata;
+    const age = now || !listen ? 0 : Math.max(0, Date.now() - listen.listened_at * 1000);
+    const track = listen && age < RECENT_MS ? listen.track_metadata : null;
+    spotify.before = listen && !track ? { title: listen.track_metadata.track_name, minutes: Math.round(age / 60000) } : null;
     const extra = (track && track.additional_info) || {};
     const link = [extra.spotify_id, extra.origin_url].find((url) => /^https:\/\/open\.spotify\.com\//.test(url)) || '';
     const image = await coverOf(link);
     if (!current()) return;
     spotify.playback = track ? {
-      id: link, title: track.track_name, artist: track.artist_name, image, duration: 0, progress: 0, playing: Boolean(now), device: '', at: Date.now()
+      id: link, title: track.track_name, artist: track.artist_name, image, duration: 0, progress: 0, playing: Boolean(now), minutes: Math.round(age / 60000), device: '', at: Date.now()
     } : null;
     spotify.error = '';
     spotify.loaded = true;
@@ -270,6 +276,7 @@ export async function refreshPlayback() {
     if (mine !== ticket || !spotify.connected) return;
     const playback = data ? readPlayback(data) : null;
     spotify.silent = !playback;
+    spotify.report = playback ? 'Spotify informó la canción.' : 'Spotify respondió que no hay nada sonando.';
     if (spotify.listening) {
       await refreshListening();
       return;
@@ -280,6 +287,7 @@ export async function refreshPlayback() {
   } catch (error) {
     if (mine !== ticket) return;
     spotify.silent = true;
+    spotify.report = error.message;
     if (spotify.listening) {
       await refreshListening();
       return;
@@ -322,19 +330,28 @@ export const spotifyControls = {
 /* Solo se consulta mientras hay una pantalla que muestra la canción. */
 let isVisible = () => false;
 let lastPoll = 0;
+let askedAt = 0; // última consulta a la API de Spotify
 
 export function watchPlayback(visible) {
   isVisible = visible;
   setInterval(() => {
-    if (!(spotify.connected || spotify.listening) || document.visibilityState !== 'visible' || !isVisible() || !navigator.onLine || Date.now() < pausedUntil) return;
+    if (!(spotify.connected || spotify.listening) || document.visibilityState !== 'visible' || !isVisible() || !navigator.onLine) return;
     const { playback } = spotify;
     const ended = playback && playback.playing && playback.duration > 0 && spotify.progress >= playback.duration;
     const wait = spotify.listening ? LISTEN_POLL_MS : POLL_MS;
     if (Date.now() - lastPoll < (ended ? 1500 : wait)) return;
     lastPoll = Date.now();
-    if (spotify.connected) refreshPlayback();
-    else refreshListening();
+    const asks = spotify.connected && Date.now() >= pausedUntil && (!spotify.listening || Date.now() - askedAt >= SILENT_POLL_MS);
+    if (asks) {
+      askedAt = Date.now();
+      refreshPlayback();
+    } else if (spotify.listening) {
+      refreshListening();
+    }
   }, 500);
-  document.addEventListener('visibilitychange', () => { lastPoll = 0; });
+  document.addEventListener('visibilitychange', () => {
+    lastPoll = 0;
+    askedAt = 0;
+  });
   bus.on('view', () => { lastPoll = 0; });
 }

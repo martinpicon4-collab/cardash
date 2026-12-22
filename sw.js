@@ -1,6 +1,6 @@
 /* CarDash: service worker.
    Al publicar cambios, sube el número de VERSION para renovar la copia sin conexión. */
-const VERSION = 'cardash-1.4.0';
+const VERSION = 'cardash-1.4.1';
 
 const LOCAL_FILES = [
   './',
@@ -25,12 +25,16 @@ const LOCAL_FILES = [
   './assets/icon-512.png'
 ];
 
-const NETWORK_WAIT_MS = 4000;
-
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(VERSION);
     await cache.addAll(LOCAL_FILES.map((url) => new Request(url, { cache: 'reload' })));
+    /* Si el servidor aún entrega archivos de la versión anterior, la instalación falla y se reintenta más tarde. */
+    const app = await (await cache.match('./js/app.js')).text();
+    if (!app.includes(VERSION.replace('cardash-', 'CarDash '))) {
+      await caches.delete(VERSION);
+      throw new Error('La versión nueva todavía no está completa.');
+    }
     await self.skipWaiting();
   })());
 });
@@ -45,30 +49,12 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
-/* Archivos propios: primero la red, para ver siempre la última versión publicada.
-   Si no responde a tiempo, se usa la copia guardada. */
-async function networkFirst(request) {
+/* Archivos propios: primero la copia guardada, que siempre es de una sola versión. Así la app abre al instante con
+   mala señal y no gasta datos. Las versiones nuevas llegan completas al instalarse este archivo. */
+async function savedFirst(request) {
   const cache = await caches.open(VERSION);
-  const fallback = () => cache.match(request, { ignoreSearch: true })
-    .then((hit) => hit || (request.mode === 'navigate' ? cache.match('./index.html') : undefined));
-
-  /* no-cache: GitHub Pages permite reutilizar copias de hasta 10 minutos y mezclaría versiones. */
-  const fresh = request.mode === 'navigate' ? request : new Request(request, { cache: 'no-cache' });
-  const fromNetwork = fetch(fresh).then((response) => {
-    /* Las direcciones con parámetros (vuelta de Spotify) no se guardan. */
-    if (response.ok && !new URL(request.url).search) cache.put(request, response.clone());
-    return response;
-  });
-  fromNetwork.catch(() => undefined);
-
-  const timeout = new Promise((resolve) => setTimeout(resolve, NETWORK_WAIT_MS, null));
-  try {
-    const first = await Promise.race([fromNetwork, timeout]);
-    if (first) return first;
-    return (await fallback()) || (await fromNetwork);
-  } catch (error) {
-    return (await fallback()) || Response.error();
-  }
+  const hit = await cache.match(request, { ignoreSearch: true }) || (request.mode === 'navigate' ? await cache.match('./index.html') : undefined);
+  return hit || fetch(request);
 }
 
 self.addEventListener('fetch', (event) => {
@@ -77,7 +63,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   const scope = new URL(self.registration.scope);
   if (url.origin === scope.origin && url.pathname.startsWith(scope.pathname) && !url.pathname.includes('/data/')) {
-    event.respondWith(networkFirst(request));
+    event.respondWith(savedFirst(request));
   }
   // El mapa descargado (data/) lo guarda js/zona.js. Clima, búsquedas y radios van directo a la red.
 });

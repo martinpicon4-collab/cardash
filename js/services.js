@@ -127,10 +127,10 @@ function box(center, km) {
   return [center.lon - dLon, center.lat + dLat, center.lon + dLon, center.lat - dLat].map((n) => n.toFixed(4)).join(',');
 }
 
-async function nominatim(params) {
+async function nominatim(params, timeout) {
   const query = new URLSearchParams({ format: 'jsonv2', 'accept-language': 'es', ...params }).toString();
   if (searchCache.has(query)) return searchCache.get(query);
-  const rows = await nominatimQueue(() => fetchJson(`https://nominatim.openstreetmap.org/search?${query}`));
+  const rows = await nominatimQueue(() => fetchJson(`https://nominatim.openstreetmap.org/search?${query}`, { timeout }));
   const places = (Array.isArray(rows) ? rows : []).map(toPlace).filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon));
   searchCache.set(query, places);
   return places;
@@ -144,7 +144,7 @@ export async function searchPlaces(text, near) {
   const params = { q: text.trim().slice(0, 200), limit: 8 };
   if (near) params.viewbox = box(near, 40);
   try {
-    const wide = await nominatim(params);
+    const wide = await nominatim(params, local.length ? 4000 : 12000); // con mala señal no se demora lo ya encontrado
     return [...local, ...wide.filter((p) => !local.some((q) => haversine(p, q) < 60))];
   } catch (error) {
     if (local.length) return local;
@@ -156,8 +156,14 @@ export async function searchPoi(poi, near) {
   let places = inZone(near) ? await poiZone(poi.id, near).catch(() => []) : [];
   if (places.length >= 3 || (places.length && !navigator.onLine)) return places;
   const local = places;
+  places = [];
   for (const km of [4, 15]) {
-    places = await nominatim({ q: poi.query, limit: 15, bounded: 1, viewbox: box(near, km) });
+    try {
+      places = await nominatim({ q: poi.query, limit: 15, bounded: 1, viewbox: box(near, km) }, local.length ? 4000 : 12000);
+    } catch (error) {
+      if (local.length) break;
+      throw error;
+    }
     if (places.length) break;
   }
   return [...local, ...places.filter((p) => !local.some((q) => haversine(p, q) < 60))].sort((a, b) => haversine(near, a) - haversine(near, b));
