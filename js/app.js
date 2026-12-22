@@ -8,7 +8,7 @@ import {
 import {
   POIS, cachedWeather, getWeather, haversine, links, maneuverIcon, openLink, parseIcs, parseVcf, radio, searchPlaces, searchPoi, voice, wakeLock, weatherInfo, cleanPhone
 } from './services.js';
-import { connectSpotify, disconnectSpotify, finishLogin, refreshPlayback, spotify, spotifyControls, watchPlayback } from './spotify.js';
+import { connectSpotify, disconnectSpotify, finishLogin, refreshPlayback, resetListening, spotify, spotifyControls, watchPlayback } from './spotify.js';
 import { formatDistance, formatDuration, gps, mapView, nav, resetTrip, speedIn, tripStats } from './map.js';
 
 /* ---------- Utilidades ---------- */
@@ -355,8 +355,8 @@ function nowPlaying(host) {
   };
 
   const draw = () => {
-    const onRadio = radio.active || (Boolean(radio.station) && !spotify.connected);
-    const track = !onRadio && spotify.connected ? spotify.playback : null;
+    const onRadio = radio.active || (Boolean(radio.station) && !spotify.connected && !spotify.listening);
+    const track = !onRadio && (spotify.connected || spotify.listening) ? spotify.playback : null;
     let heading = 'Música';
     let detail = 'Conecta Spotify para ver aquí lo que suena.';
     let action = () => openApp('musica');
@@ -367,8 +367,12 @@ function nowPlaying(host) {
     } else if (track) {
       heading = track.title;
       detail = track.artist;
-      action = () => openLink(track.id);
-    } else if (spotify.connected) {
+      action = () => openLink(track.id || links.spotify());
+    } else if (spotify.free && !spotify.listening) {
+      heading = 'Tu Spotify es gratuito';
+      detail = 'Spotify exige Premium para mostrar la canción.';
+      action = openMusicSettings;
+    } else if (spotify.connected || spotify.listening) {
       heading = spotify.error ? 'Spotify' : spotify.loaded ? 'Nada en reproducción' : 'Spotify';
       detail = spotify.error || (spotify.loaded ? 'Abre Spotify y pon una canción.' : 'Consultando…');
       action = () => openLink(links.spotify());
@@ -382,24 +386,25 @@ function nowPlaying(host) {
       }
     } else {
       artUrl = '';
-      art = appTile(onRadio ? 'reproduciendo' : spotify.connected ? 'spotify' : 'musica');
+      art = appTile(onRadio ? 'reproduciendo' : spotify.connected || spotify.listening || spotify.free ? 'spotify' : 'musica');
     }
 
     bar = null;
-    if (track) {
+    if (track && track.duration) {
       bar = h('i');
       elapsed = h('span');
     }
     const brand = h('span', { class: 'brand' }, spotifyLogo(), 'Spotify');
     let foot = null;
-    if (track) foot = h('div', { class: 'now-foot' }, brand, h('span', { class: 'muted ellipsis', role: 'status' }, spotify.error || track.device));
-    else if (!onRadio && !spotify.connected) foot = button({ label: 'Conectar Spotify', kind: 'primary', onclick: startSpotify });
+    if (track) foot = h('div', { class: 'now-foot' }, brand, h('span', { class: 'muted ellipsis', role: 'status' }, spotify.error || track.device || (spotify.listening ? 'Vía ListenBrainz' : '')));
+    else if (!onRadio && spotify.free && !spotify.listening) foot = button({ label: 'Ver la canción gratis', kind: 'primary', onclick: openMusicSettings });
+    else if (!onRadio && !spotify.connected && !spotify.listening) foot = button({ label: 'Conectar Spotify', kind: 'primary', onclick: startSpotify });
 
     host.classList.toggle('playing', radio.state === 'playing');
     fill(host, h('div', { class: 'now' },
       h('button', { class: 'now-top', onclick: action, 'aria-label': track ? `${heading}, ${detail}. Abrir en Spotify` : null },
         h('span', { class: 'now-art' }, art), h('span', { class: 'now-text' }, h('b', {}, heading), h('span', { class: 'muted' }, detail))),
-      track ? h('div', { class: 'now-time' }, elapsed, h('div', { class: 'now-bar' }, bar), h('span', {}, clock(track.duration))) : null,
+      bar ? h('div', { class: 'now-time' }, elapsed, h('div', { class: 'now-bar' }, bar), h('span', {}, clock(track.duration))) : null,
       transport(media, onRadio ? radio.active : Boolean(track && track.playing)),
       foot));
     progress();
@@ -416,10 +421,12 @@ function spotifyLogo() {
 /* Conecta Spotify, o lleva a Ajustes si falta el Client ID. */
 function startSpotify() {
   if (settings().spotifyClientId) connectSpotify();
-  else {
-    openApp('ajustes');
-    $('panel-tabs').children[2].click();
-  }
+  else openMusicSettings();
+}
+
+function openMusicSettings() {
+  openApp('ajustes');
+  $('panel-tabs').children[2].click();
 }
 
 function reproduciendo(body) {
@@ -1136,7 +1143,14 @@ function ajustes(body) {
         store.update('settings', (s) => { s.shortcuts[key] = value; });
       }), help);
       const connected = spotify.connected;
-      fill(body, title('Spotify'), h('div', { class: 'list' },
+      fill(body, title('Ver la canción con Spotify gratuito'), h('div', { class: 'list' },
+        row('1. Crear la cuenta gratis', button({ label: 'Abrir ListenBrainz', onclick: () => openLink('https://listenbrainz.org/login/') }), 'ListenBrainz es un servicio libre que lee qué suena en tu Spotify. Las canciones que escuchas quedan públicas en tu perfil.'),
+        row('2. Vincular Spotify', button({ label: 'Vincular', onclick: () => openLink('https://listenbrainz.org/settings/music-services/details/') }), 'En Spotify, elige la opción que registra lo que escuchas.'),
+        row('3. Tu usuario', textField('Usuario de ListenBrainz', current.listenUser, (value) => {
+          saveSetting('listenUser', value);
+          resetListening();
+        }), (spotify.listening && spotify.error) || 'Escríbelo igual que en ListenBrainz. Los botones de la música usan los Atajos de más abajo.')),
+      title('Spotify Premium'), h('div', { class: 'list' },
         row('Client ID', textField('Client ID de Spotify', current.spotifyClientId, (value) => {
           saveSetting('spotifyClientId', value);
           draw();
@@ -1154,7 +1168,7 @@ function ajustes(body) {
         }), `Regístrala idéntica en tu app de Spotify: ${spotify.redirectUri}`),
         row(connected ? 'Spotify está conectado' : 'Conexión', connected
           ? button({ label: 'Desconectar', kind: 'danger', onclick: disconnectSpotify })
-          : button({ label: 'Conectar', kind: 'primary', disabled: !current.spotifyClientId, onclick: connectSpotify }), spotify.error || (connected ? 'Spotify pide renovar el permiso cada 180 días.' : 'Se abre la página de Spotify para dar permiso.')),
+          : button({ label: 'Conectar', kind: 'primary', disabled: !current.spotifyClientId, onclick: connectSpotify }), (!spotify.listening && spotify.error) || (connected ? 'Spotify pide renovar el permiso cada 180 días.' : 'Se abre la página de Spotify para dar permiso.')),
         !connected && spotify.waitingLogin ? row('¿Spotify volvió a Safari?', button({ label: 'Pegar dirección', onclick: pasteLogin }), 'Copia la dirección completa de Safari y pégala aquí.') : null),
       title('Atajos'), h('p', { class: 'muted' }, 'Escribe cada nombre igual que en la app Atajos.'), h('div', { class: 'list' },
         field('play', 'Reproducir o pausar'), field('next', 'Siguiente'), field('prev', 'Anterior'),
@@ -1183,7 +1197,7 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.1.1. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'));
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.1.2. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'));
     }
   };
 

@@ -35,6 +35,7 @@ export const DEFAULTS = {
     dashMap: 'waze',
     navApp: 'waze',
     spotifyClientId: '4db4ee896f3f441e84840b1b0292940d', // identificador público de la app de Spotify; no es una clave secreta
+    listenUser: '', // usuario de ListenBrainz: muestra la canción aunque Spotify sea gratuito
     shortcuts: { play: 'CarDash Play', next: 'CarDash Siguiente', prev: 'CarDash Anterior', siri: '' }
   },
   places: { home: null, work: null, favorites: [] },
@@ -59,6 +60,7 @@ export const DEFAULTS = {
   lastPosition: null,
   spotifySession: null,
   spotifyLogin: null,
+  spotifyFree: false,
   safetyAck: false
 };
 
@@ -105,6 +107,7 @@ function cleanSettings(raw) {
   if (!['waze', 'osm'].includes(settings.dashMap)) settings.dashMap = 'waze';
   if (!['waze', 'cardash'].includes(settings.navApp)) settings.navApp = 'waze';
   settings.spotifyClientId = settings.spotifyClientId.trim() || DEFAULTS.settings.spotifyClientId;
+  settings.listenUser = settings.listenUser.trim().slice(0, 64);
   settings.dockApps = DEFAULTS.settings.dockApps.map((fallback, i) =>
     (ids.includes(settings.dockApps[i]) ? settings.dockApps[i] : fallback));
   settings.dimmer = Math.min(65, Math.max(0, Math.round(settings.dimmer) || 0));

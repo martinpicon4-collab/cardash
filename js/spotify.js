@@ -1,5 +1,7 @@
-/* CarDash: Spotify. Muestra y controla lo que suena en la cuenta del usuario con la API web oficial.
-   El acceso usa PKCE: no hay servidor ni clave secreta, y los permisos se guardan solo en el iPhone. */
+/* CarDash: música. Hay dos formas de saber qué suena en Spotify:
+   1. La API oficial, que también permite controlar, pero exige Spotify Premium. El acceso usa PKCE:
+      no hay servidor ni clave secreta, y los permisos se guardan solo en el iPhone.
+   2. ListenBrainz, gratuito: lee la cuenta de Spotify vinculada y publica la canción actual. Solo muestra. */
 
 import { bus, store, settings } from './config.js';
 
@@ -7,14 +9,19 @@ const AUTH_URL = 'https://accounts.spotify.com/authorize';
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
 const API_URL = 'https://api.spotify.com/v1/me/player';
 const SCOPES = 'user-read-playback-state user-modify-playback-state';
+const LISTEN_URL = 'https://api.listenbrainz.org/1/user';
 const POLL_MS = 5000;
+const LISTEN_POLL_MS = 15000;
 
 export const spotify = {
   playback: null, // {id, title, artist, image, url, duration, progress, playing, device, at}
   error: '',
   loaded: false,
 
-  get connected() { return Boolean(store.get('spotifySession')); },
+  /* Spotify rechazó la cuenta por no ser Premium: no se vuelve a consultar hasta conectar otra vez. */
+  get free() { return store.get('spotifyFree'); },
+  get connected() { return !spotify.free && Boolean(store.get('spotifySession')); },
+  get listening() { return !spotify.connected && Boolean(settings().listenUser); },
   get waitingLogin() { return Boolean(store.get('spotifyLogin')); },
 
   /* Esta dirección debe registrarse, idéntica, en el panel de desarrolladores de Spotify. */
@@ -49,6 +56,7 @@ export async function connectSpotify() {
 export function disconnectSpotify() {
   store.set('spotifySession', null);
   store.set('spotifyLogin', null);
+  store.set('spotifyFree', false);
   Object.assign(spotify, { playback: null, error: '', loaded: false });
   changed();
 }
@@ -88,6 +96,7 @@ export async function finishLogin(address) {
   const data = await tokenRequest({
     grant_type: 'authorization_code', code: params.get('code'), redirect_uri: login.redirectUri, client_id: login.clientId, code_verifier: login.verifier
   });
+  store.set('spotifyFree', false);
   saveSession(data, login.clientId);
   Object.assign(spotify, { error: '', loaded: false });
   changed();
@@ -140,7 +149,12 @@ async function request(method, path = '', retry = true) {
   if (response.status === 404) throw new Error('Abre Spotify y reproduce algo para poder controlarlo.');
   if (response.status === 403) {
     const detail = await response.text();
-    if (/PREMIUM/i.test(detail)) throw new Error('Spotify solo permite controlar la música con una cuenta Premium.');
+    if (/PREMIUM/i.test(detail)) {
+      store.set('spotifyFree', true);
+      spotify.playback = null;
+      spotify.loaded = false;
+      throw new Error('Spotify pide una cuenta Premium.');
+    }
     if (/registered/i.test(detail)) throw new Error('Agrega tu cuenta en «User Management» de tu app de Spotify.');
     throw new Error('Spotify no permite esa acción ahora.');
   }
@@ -167,6 +181,41 @@ function readPlayback(data) {
 }
 
 let ticket = 0;
+
+/* Canción actual según ListenBrainz. Un usuario inexistente responde 404. */
+async function refreshListening() {
+  const user = settings().listenUser;
+  ticket += 1;
+  const mine = ticket;
+  const current = () => mine === ticket && spotify.listening && settings().listenUser === user;
+  try {
+    const response = await fetch(`${LISTEN_URL}/${encodeURIComponent(user)}/playing-now`, { signal: AbortSignal.timeout(10000) });
+    if (response.status === 404) throw new Error(`ListenBrainz no conoce al usuario «${user}».`);
+    if (!response.ok) throw new Error('ListenBrainz no está disponible. Prueba más tarde.');
+    const { payload } = await response.json();
+    if (!current()) return;
+    const listen = payload.listens[0];
+    const track = listen && listen.track_metadata;
+    const extra = (track && track.additional_info) || {};
+    const link = [extra.spotify_id, extra.origin_url].find((url) => /^https:\/\/open\.spotify\.com\//.test(url)) || '';
+    spotify.playback = track ? {
+      id: link, title: track.track_name, artist: track.artist_name, image: '', duration: 0, progress: 0, playing: true, device: '', at: Date.now()
+    } : null;
+    spotify.error = '';
+    spotify.loaded = true;
+  } catch (error) {
+    if (!current()) return;
+    spotify.error = /ListenBrainz/.test(error.message) ? error.message : 'No se pudo consultar la canción.';
+  }
+  changed();
+}
+
+export function resetListening() {
+  ticket += 1;
+  lastPoll = 0;
+  Object.assign(spotify, { playback: null, error: '', loaded: false });
+  changed();
+}
 
 export async function refreshPlayback() {
   if (!spotify.connected) return;
@@ -223,12 +272,14 @@ let lastPoll = 0;
 export function watchPlayback(visible) {
   isVisible = visible;
   setInterval(() => {
-    if (!spotify.connected || document.visibilityState !== 'visible' || !isVisible() || !navigator.onLine || Date.now() < pausedUntil) return;
+    if (!(spotify.connected || spotify.listening) || document.visibilityState !== 'visible' || !isVisible() || !navigator.onLine || Date.now() < pausedUntil) return;
     const { playback } = spotify;
     const ended = playback && playback.playing && playback.duration > 0 && spotify.progress >= playback.duration;
-    if (Date.now() - lastPoll < (ended ? 1500 : POLL_MS)) return;
+    const wait = spotify.listening ? LISTEN_POLL_MS : POLL_MS;
+    if (Date.now() - lastPoll < (ended ? 1500 : wait)) return;
     lastPoll = Date.now();
-    refreshPlayback();
+    if (spotify.listening) refreshListening();
+    else refreshPlayback();
   }, 500);
   document.addEventListener('visibilitychange', () => { lastPoll = 0; });
   bus.on('view', () => { lastPoll = 0; });
