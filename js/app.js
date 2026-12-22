@@ -1144,7 +1144,7 @@ function ajustes(body) {
       }), help);
       const connected = spotify.connected;
       fill(body, title('Ver la canción con Spotify gratuito'), h('div', { class: 'list' },
-        row('1. Crear la cuenta gratis', button({ label: 'Abrir ListenBrainz', onclick: () => openLink('https://listenbrainz.org/login/') }), 'ListenBrainz es un servicio libre que lee qué suena en tu Spotify. Las canciones que escuchas quedan públicas en tu perfil.'),
+        row('1. Crear la cuenta gratis', button({ label: 'Abrir ListenBrainz', onclick: () => openLink('https://listenbrainz.org/login/musicbrainz/') }), 'ListenBrainz es un servicio libre que lee qué suena en tu Spotify. Las canciones que escuchas quedan públicas en tu perfil.'),
         row('2. Vincular Spotify', button({ label: 'Vincular', onclick: () => openLink('https://listenbrainz.org/settings/music-services/details/') }), 'En Spotify, elige la opción que registra lo que escuchas.'),
         row('3. Tu usuario', textField('Usuario de ListenBrainz', current.listenUser, (value) => {
           saveSetting('listenUser', value);
@@ -1175,6 +1175,7 @@ function ajustes(body) {
         field('siri', 'Atajo del módulo Voz', 'Opcional. Por ejemplo, uno que use «Dictar texto».')));
     } else {
       fill(body, h('div', { class: 'list' },
+        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.1.3. Las versiones nuevas se instalan solas al abrir la app.'),
         row('Exportar respaldo', button({ label: 'Exportar', onclick: saveBackup }), 'Incluye contactos y direcciones. Guárdalo en un lugar privado.'),
         row('Importar respaldo', button({
           label: 'Importar',
@@ -1197,7 +1198,7 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.1.2. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'));
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.1.3. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'));
     }
   };
 
@@ -1363,6 +1364,55 @@ function openApp(id) {
   showModule(id, appLabel(id), MODULES[id]);
 }
 
+/* ---------- Actualizaciones ---------- */
+/* iOS mantiene la app en memoria durante días. Al volver a ella se busca una versión nueva
+   y, si no hay una ruta en curso, se aplica sola. */
+const UPDATE_EVERY_MS = 60 * 1000;
+let worker = null;
+let checkedAt = 0;
+let updateReady = false;
+
+function applyUpdate() {
+  if (!updateReady || document.visibilityState !== 'visible' || spotify.waitingLogin) return;
+  if (nav.state !== 'idle' || radio.active || document.querySelector('#modal-root .modal')) return;
+  updateReady = false;
+  window.location.reload();
+}
+
+async function checkUpdate(asked = false) {
+  if (!worker || (!asked && Date.now() - checkedAt < UPDATE_EVERY_MS)) return;
+  checkedAt = Date.now();
+  if (asked) toast('Buscando una versión nueva…');
+  try {
+    await worker.update();
+    if (!asked) return;
+    if (worker.installing || worker.waiting || updateReady) toast('Hay una versión nueva. Se abrirá en un momento.');
+    else toast('Ya tienes la última versión.');
+  } catch (error) {
+    if (asked) toast('No se pudo comprobar. Revisa tu conexión.');
+  }
+}
+
+function startUpdates() {
+  if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+  let known = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    updateReady = known; // la primera instalación no es una actualización
+    known = true;
+    applyUpdate();
+  });
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((registration) => {
+    worker = registration;
+    checkUpdate();
+  }, (error) => console.warn('Service worker no disponible:', error.message));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    checkUpdate();
+    applyUpdate();
+  });
+  setInterval(applyUpdate, 5000);
+}
+
 /* ---------- Arranque ---------- */
 async function safetyNotice() {
   if (store.get('safetyAck')) return;
@@ -1394,9 +1444,7 @@ async function start() {
     .forEach((tile) => tile.parentElement.classList.toggle('playing', radio.state === 'playing')));
   bus.on('data:safetyAck', applyTheme);
 
-  if ('serviceWorker' in navigator && window.isSecureContext) {
-    navigator.serviceWorker.register('./sw.js').catch((error) => console.warn('Service worker no disponible:', error.message));
-  }
+  startUpdates();
   watchPlayback(() => ['dash', 'reproduciendo'].includes(currentView()));
   bus.on('spotify-error', toast);
   await safetyNotice();
