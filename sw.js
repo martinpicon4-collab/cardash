@@ -1,6 +1,6 @@
 /* CarDash: service worker.
    Al publicar cambios, sube el número de VERSION para renovar la copia sin conexión. */
-const VERSION = 'cardash-1.0.0';
+const VERSION = 'cardash-1.1.0';
 
 const LOCAL_FILES = [
   './',
@@ -13,6 +13,7 @@ const LOCAL_FILES = [
   './js/map.js',
   './js/services.js',
   './js/shell.js',
+  './js/spotify.js',
   './assets/icon.svg',
   './assets/icon-180.png',
   './assets/icon-192.png',
@@ -54,7 +55,8 @@ async function networkFirst(request) {
     .then((hit) => hit || (request.mode === 'navigate' ? cache.match('./index.html') : undefined));
 
   const fromNetwork = fetch(request).then((response) => {
-    if (response.ok) cache.put(request, response.clone());
+    /* Las direcciones con parámetros (vuelta de Spotify) no se guardan. */
+    if (response.ok && !new URL(request.url).search) cache.put(request, response.clone());
     return response;
   });
   fromNetwork.catch(() => undefined);

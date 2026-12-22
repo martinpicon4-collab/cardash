@@ -322,16 +322,6 @@ button:active > .tile, .app:active .tile { filter: brightness(.74); transform: s
 .dash-side { flex: 42 1 0; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
 .dash-side > .card { flex: 1 1 0; min-height: 0; width: 100%; padding: 8px 12px; text-align: left; }
 
-.dash-agenda { display: flex; align-items: stretch; gap: 7px; }
-.dash-side > .dash-agenda { padding: 9px; }
-.dash-event { flex: 1; min-width: 0; min-height: 60px; padding-left: 4px; text-align: left; display: flex; flex-direction: column; justify-content: center; gap: 2px; }
-.dash-event b { font-weight: 700; font-size: 15px; color: #B8430A; }
-[data-theme="noche"] .dash-event b { color: #FFA366; }
-.dash-event .what { font-size: 16px; line-height: 1.2; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.dash-place { flex: none; width: 68px; min-height: 60px; border-radius: 15px; background: var(--fill); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; font-size: 14px; font-weight: 600; }
-.dash-place:active { background: var(--fill-press); }
-.dash-place .sym { width: 28px; height: 28px; color: var(--accent); }
-
 .dash-weather { display: flex; align-items: center; gap: 12px; }
 .dash-weather .sym { width: 56px; height: 56px; }
 .dash-weather .temp { font-size: 40px; font-weight: 600; line-height: 1; letter-spacing: -.02em; }
@@ -339,16 +329,44 @@ button:active > .tile, .app:active .tile { filter: brightness(.74); transform: s
 .dash-weather b { font-weight: 600; line-height: 1.15; }
 .dash-map .leaflet-control-attribution { margin-right: 14px; border-radius: 6px 6px 0 0; }
 
-.dash-now { display: flex; flex-direction: column; justify-content: center; gap: 4px; }
-.dash-now .row { display: flex; align-items: center; gap: 9px; min-width: 0; }
-.dash-now .tile { width: 32px; flex: none; box-shadow: 0 1px 4px rgba(0, 0, 0, .2); }
+.dash-side > .dash-weather { flex: 0 0 clamp(72px, calc(21 * var(--vh)), 92px); }
+.dash-side > .dash-now { padding: 12px 14px 8px; }
+
+/* Ahora suena: compartido por el Dashboard y Reproduciendo */
+.now { height: 100%; display: flex; flex-direction: column; justify-content: space-between; gap: 6px; }
+.now-top { display: flex; align-items: center; gap: 12px; min-width: 0; text-align: left; width: 100%; min-height: 60px; }
+.now-art { flex: none; width: clamp(76px, calc(25 * var(--vh)), 112px); display: grid; place-items: center; }
+.now-art img { width: 100%; height: auto; border-radius: 4px; display: block; }
+.now-art .tile { width: 100%; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); }
+.now-text { min-width: 0; flex: 1; display: grid; gap: 3px; }
+.now-text b { font-size: 19px; line-height: 1.18; font-weight: 700; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.now-text span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 15px; line-height: 1.25; }
+.now-time { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 8px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--ink-2); }
+.now-bar { height: 6px; border-radius: 3px; background: var(--fill-press); overflow: hidden; }
+.now-bar i { display: block; height: 100%; width: 100%; background: var(--ink); transform-origin: left; transform: scaleX(0); }
+.now-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; font-size: 14px; }
+.now-foot .brand { display: flex; align-items: center; gap: 6px; font-weight: 700; flex: none; }
+.now-foot .brand svg { width: 22px; height: 22px; }
+.now .transport .sym { width: 34px; height: 34px; }
+.now .transport .main .sym { width: 42px; height: 42px; }
+.now .transport button { width: 76px; height: 62px; }
+
+/* Mapa de Waze */
+.waze-map { position: absolute; inset: 0 0 76px; z-index: 1; background: var(--sheet); }
+.waze-map iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; opacity: 0; transition: opacity .35s; }
+.waze-map iframe.ready { opacity: 1; }
+.waze-open { position: absolute; z-index: 5; right: 10px; bottom: 8px; width: 60px; height: 60px; }
+.waze-open .tile { width: 60px; }
+.where-to { position: absolute; z-index: 5; left: 98px; bottom: 8px; right: 80px; height: 60px; padding: 0 14px; border-radius: 18px; background: var(--sheet); display: flex; align-items: center; gap: 10px; font-weight: 600; text-align: left; }
+.where-to .sym { color: var(--accent); }
+.with-waze.with-waze .speed { left: 10px; bottom: 8px; height: 60px; min-width: 80px; padding: 5px 8px; box-shadow: none; }
+.with-waze.with-waze .speed b { font-size: 32px; }
+
 .transport { display: flex; justify-content: center; align-items: center; gap: 10px; }
 .transport button { width: 68px; height: 60px; border-radius: 16px; display: grid; place-items: center; }
 .transport button:active { background: var(--fill-press); }
 .transport .sym { width: 28px; height: 28px; }
 .transport .main .sym { width: 34px; height: 34px; }
-.dash-side > .dash-now { padding: 5px 12px; }
-.dash-now .transport button { height: 60px; flex: none; }
 
 /* ---------- Mapa ---------- */
 .map-host { position: absolute; inset: 0; z-index: 0; }
@@ -481,6 +499,7 @@ input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 34p
 .chips::-webkit-scrollbar { display: none; }
 .chips .btn { flex: none; background: var(--sheet); box-shadow: 0 1px 6px rgba(0, 0, 0, .2); padding: 0 14px; }
 .step { display: flex; align-items: center; gap: 12px; min-height: 60px; }
+.nav-sheet .wrap .btn.primary { padding: 0 12px; }
 .step .sym { width: 28px; height: 28px; }
 .view-map .speed { left: auto; right: 10px; bottom: 26px; }
 .view-map .map-note { right: 106px; max-width: 34%; }
@@ -569,7 +588,8 @@ input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 34p
   .dash-weather .sym { width: 40px; height: 40px; }
   .dash-weather .temp { font-size: 30px; }
   .dash-weather b { font-size: 15px; }
-  .dash-place { width: 62px; }
+  .now-text b { font-size: 17px; }
+  .now .transport { gap: 0; }
   .player .btn { padding: 0 9px; font-size: 15px; }
   .player h2 { font-size: 22px; }
   .setting > .control { flex-basis: 270px; }

@@ -32,6 +32,9 @@ export const DEFAULTS = {
     wakeLock: true,
     hour12: false,
     unit: 'km/h',
+    dashMap: 'waze',
+    navApp: 'waze',
+    spotifyClientId: '', // identificador público de la app de Spotify; no es una clave secreta
     shortcuts: { play: 'CarDash Play', next: 'CarDash Siguiente', prev: 'CarDash Anterior', siri: '' }
   },
   places: { home: null, work: null, favorites: [] },
@@ -54,10 +57,12 @@ export const DEFAULTS = {
   trip: null,
   weatherCache: null,
   lastPosition: null,
+  spotifySession: null,
+  spotifyLogin: null,
   safetyAck: false
 };
 
-/* Lo que entra en el respaldo. El viaje, la caché y la última posición se quedan en el teléfono. */
+/* Lo que entra en el respaldo. El viaje, la caché, la última posición y la sesión de Spotify se quedan en el teléfono. */
 const BACKUP_KEYS = ['settings', 'places', 'contacts', 'recents', 'templates', 'stations', 'events', 'notes', 'maintenance'];
 
 /* ---------- Avisos entre módulos ---------- */
@@ -97,6 +102,9 @@ function cleanSettings(raw) {
   if (!['dia', 'noche', 'auto'].includes(settings.theme)) settings.theme = 'dia';
   if (!['derecha', 'izquierda'].includes(settings.dockSide)) settings.dockSide = 'derecha';
   if (!['km/h', 'mph'].includes(settings.unit)) settings.unit = 'km/h';
+  if (!['waze', 'osm'].includes(settings.dashMap)) settings.dashMap = 'waze';
+  if (!['waze', 'cardash'].includes(settings.navApp)) settings.navApp = 'waze';
+  settings.spotifyClientId = settings.spotifyClientId.trim() || DEFAULTS.settings.spotifyClientId;
   settings.dockApps = DEFAULTS.settings.dockApps.map((fallback, i) =>
     (ids.includes(settings.dockApps[i]) ? settings.dockApps[i] : fallback));
   settings.dimmer = Math.min(65, Math.max(0, Math.round(settings.dimmer) || 0));

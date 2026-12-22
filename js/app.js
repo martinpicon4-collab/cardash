@@ -8,6 +8,7 @@ import {
 import {
   POIS, cachedWeather, getWeather, haversine, links, maneuverIcon, openLink, parseIcs, parseVcf, radio, searchPlaces, searchPoi, voice, wakeLock, weatherInfo, cleanPhone
 } from './services.js';
+import { connectSpotify, disconnectSpotify, finishLogin, refreshPlayback, spotify, spotifyControls, watchPlayback } from './spotify.js';
 import { formatDistance, formatDuration, gps, mapView, nav, resetTrip, speedIn, tripStats } from './map.js';
 
 /* ---------- Utilidades ---------- */
@@ -109,7 +110,12 @@ async function setFixedPlace(kind) {
   return saved;
 }
 
+/* Navega con la app elegida en Ajustes. Waze recibe las coordenadas y empieza a guiar de inmediato. */
 function navigateTo(place) {
+  if (settings().navApp === 'waze') {
+    openLink(links.waze(place));
+    return;
+  }
   nav.choose(place);
   openApp('mapas');
   nav.start();
@@ -128,7 +134,7 @@ async function goToText(text) {
 }
 
 /* ---------- Música ---------- */
-/* Con una radio activa los botones la controlan; si no, llaman al Atajo configurado. */
+/* Los botones controlan la radio activa, luego Spotify si está conectado y, si no, llaman al Atajo configurado. */
 function runShortcut(kind) {
   const name = settings().shortcuts[kind];
   if (!name) {
@@ -139,7 +145,28 @@ function runShortcut(kind) {
 }
 
 const media = {
-  toggle: () => (radio.active || radio.station ? radio.toggle() : runShortcut('play')),
+  toggle() {
+    if (radio.active) radio.stop();
+    else if (spotify.connected) spotifyControls.toggle();
+    else if (radio.station) radio.play();
+    else runShortcut('play');
+  },
+  next() {
+    if (radio.active) radio.skip(1);
+    else if (spotify.connected) spotifyControls.next();
+    else runShortcut('next');
+  },
+  prev() {
+    if (radio.active) radio.skip(-1);
+    else if (spotify.connected) spotifyControls.prev();
+    else runShortcut('prev');
+  }
+};
+
+/* Las normas de Spotify no permiten manejar su API por voz: esos comandos usan la radio o los Atajos. */
+const voiceMedia = {
+  play: () => { if (!radio.active) runShortcut('play'); },
+  pause: () => (radio.active ? radio.stop() : runShortcut('play')),
   next: () => (radio.active ? radio.skip(1) : runShortcut('next')),
   prev: () => (radio.active ? radio.skip(-1) : runShortcut('prev'))
 };
@@ -311,21 +338,99 @@ function musica(body) {
         button({ label: 'YouTube Music', onclick: () => openLink(links.youtubemusic()) })))));
 }
 
-function reproduciendo(body) {
-  const draw = () => {
-    const on = Boolean(radio.station);
-    fill(body, h('div', { class: `player ${radio.state === 'playing' ? 'playing' : ''}` },
-      h('div', { class: 'art' }, appTile('reproduciendo')),
-      h('div', {},
-        h('h2', {}, on ? radio.station.name : 'Ninguna radio activa'),
-        h('p', { class: 'muted', role: 'status' }, on ? radioStatus() : 'Los botones controlan la música del iPhone con Atajos. CarDash no puede leer qué canción suena.'),
-        transport(media, radio.active),
-        h('div', { class: 'wrap' },
-          button({ label: 'Radios', icon: 'play', onclick: () => openApp('radios') }),
-          button({ label: 'Música', onclick: () => openApp('musica') })))));
+const clock = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+
+/* Tarjeta «Ahora suena». Devuelve una función que la vuelve a dibujar y otra que solo mueve la barra de avance. */
+function nowPlaying(host) {
+  let bar = null;
+  let elapsed = null;
+  let art = null;
+  let artUrl = '';
+
+  const progress = () => {
+    if (!bar || !spotify.playback) return;
+    const { duration } = spotify.playback;
+    elapsed.textContent = clock(spotify.progress);
+    bar.style.transform = `scaleX(${duration ? spotify.progress / duration : 0})`;
   };
+
+  const draw = () => {
+    const onRadio = radio.active || (Boolean(radio.station) && !spotify.connected);
+    const track = !onRadio && spotify.connected ? spotify.playback : null;
+    let heading = 'Música';
+    let detail = 'Conecta Spotify para ver aquí lo que suena.';
+    let action = () => openApp('musica');
+    if (onRadio) {
+      heading = radio.station.name;
+      detail = radioStatus();
+      action = () => openApp('radios');
+    } else if (track) {
+      heading = track.title;
+      detail = track.artist;
+      action = () => openLink(track.id);
+    } else if (spotify.connected) {
+      heading = spotify.error ? 'Spotify' : spotify.loaded ? 'Nada en reproducción' : 'Spotify';
+      detail = spotify.error || (spotify.loaded ? 'Abre Spotify y pon una canción.' : 'Consultando…');
+      action = () => openLink(links.spotify());
+    }
+
+    /* La carátula se conserva entre consultas para que no parpadee. */
+    if (track && track.image) {
+      if (artUrl !== track.image) {
+        artUrl = track.image;
+        art = h('img', { src: track.image, alt: '' });
+      }
+    } else {
+      artUrl = '';
+      art = appTile(onRadio ? 'reproduciendo' : spotify.connected ? 'spotify' : 'musica');
+    }
+
+    bar = null;
+    if (track) {
+      bar = h('i');
+      elapsed = h('span');
+    }
+    const brand = h('span', { class: 'brand' }, spotifyLogo(), 'Spotify');
+    let foot = null;
+    if (track) foot = h('div', { class: 'now-foot' }, brand, h('span', { class: 'muted ellipsis', role: 'status' }, spotify.error || track.device));
+    else if (!onRadio && !spotify.connected) foot = button({ label: 'Conectar Spotify', kind: 'primary', onclick: startSpotify });
+
+    host.classList.toggle('playing', radio.state === 'playing');
+    fill(host, h('div', { class: 'now' },
+      h('button', { class: 'now-top', onclick: action, 'aria-label': track ? `${heading}, ${detail}. Abrir en Spotify` : null },
+        h('span', { class: 'now-art' }, art), h('span', { class: 'now-text' }, h('b', {}, heading), h('span', { class: 'muted' }, detail))),
+      track ? h('div', { class: 'now-time' }, elapsed, h('div', { class: 'now-bar' }, bar), h('span', {}, clock(track.duration))) : null,
+      transport(media, onRadio ? radio.active : Boolean(track && track.playing)),
+      foot));
+    progress();
+  };
+  return { draw, progress };
+}
+
+function spotifyLogo() {
+  const svg = appTile('spotify').querySelector('svg');
+  svg.setAttribute('viewBox', '16 16 68 68');
+  return svg;
+}
+
+/* Conecta Spotify, o lleva a Ajustes si falta el Client ID. */
+function startSpotify() {
+  if (settings().spotifyClientId) connectSpotify();
+  else {
+    openApp('ajustes');
+    $('panel-tabs').children[2].click();
+  }
+}
+
+function reproduciendo(body) {
+  const { draw, progress } = nowPlaying(body);
   draw();
-  return subscriptions([['radio', draw]]);
+  const timer = setInterval(progress, 500);
+  const stop = subscriptions([['radio', draw], ['spotify', draw]]);
+  return () => {
+    clearInterval(timer);
+    stop();
+  };
 }
 
 /* ---------- Radios ---------- */
@@ -672,10 +777,10 @@ async function runCommand(raw) {
   }
   if (has('velocidad|rapido')) return gps.speed === null ? 'Todavía no tengo tu velocidad.' : `Vas a ${speedIn(gps.speed)} ${settings().unit === 'mph' ? 'millas' : 'kilómetros'} por hora.`;
   if (has('hora')) return `Son las ${formatTime(new Date())}.`;
-  if (has('siguiente|proxima')) return later('Siguiente', media.next);
-  if (has('anterior')) return later('Anterior', media.prev);
-  if (has('pausa|pausar|para|deten|detener')) return later('Pausa', () => (radio.active ? radio.stop() : runShortcut('play')));
-  if (has('reproduce|reproducir|play|musica')) return later('Reproduciendo', () => (radio.active ? undefined : media.toggle()));
+  if (has('siguiente|proxima')) return later('Siguiente', voiceMedia.next);
+  if (has('anterior')) return later('Anterior', voiceMedia.prev);
+  if (has('pausa|pausar|para|deten|detener')) return later('Pausa', voiceMedia.pause);
+  if (has('reproduce|reproducir|play|musica')) return later('Reproduciendo', voiceMedia.play);
   if (has('radio')) return later('Encendiendo la radio', () => radio.play());
   if (has('inicio|menu')) return later('Inicio', () => showMain('home'));
   return `No conozco el comando «${raw.trim()}».`;
@@ -876,10 +981,13 @@ function mapas(body) {
         h('p', { class: 'muted small' }, [gps.position ? `${formatDistance(haversine(gps.position, destination))} en línea recta` : '', destination.address].filter(Boolean).join(' · ')),
         state === 'error' ? h('p', { role: 'alert', style: 'color:var(--bad);font-weight:600;margin-top:6px' }, nav.error) : null,
         h('div', { class: 'wrap', style: 'margin-top:8px' },
-          button({ label: state === 'loading' ? 'Calculando…' : 'Ruta', icon: 'route', kind: 'primary', disabled: state === 'loading', onclick: () => { mapView.recenter(); nav.start(); } }),
+          button({ label: 'Ir con Waze', kind: 'primary', onclick: () => openLink(links.waze(destination)) }),
           isFavorite(destination) ? null : iconButton('Guardar en Favoritos', 'star', () => saveFavorite(destination)),
           iconButton('Cerrar', 'close', clear)),
-        openIn);
+        h('div', { class: 'open-in' },
+          button({ label: state === 'loading' ? '…' : 'CarDash', disabled: state === 'loading', onclick: () => { mapView.recenter(); nav.start(); } }),
+          button({ label: 'Google', onclick: () => openLink(links.googlemaps(destination)) }),
+          button({ label: 'Apple', onclick: () => openLink(links.applemaps(destination)) })));
       return;
     }
     if (busy || failure || results) {
@@ -997,6 +1105,8 @@ function ajustes(body) {
             oninput: (e) => { saveSetting('dimmer', Number(e.target.value)); amount.textContent = `${e.target.value} %`; }
           }), amount), 'Oscurece la pantalla solo con el tema Noche.'),
         row('Lado del dock', choice('dockSide', [['izquierda', 'Izquierda'], ['derecha', 'Derecha']])),
+        row('Navegar con', choice('navApp', [['waze', 'Waze'], ['cardash', 'CarDash']]), 'Para Casa, Trabajo, los eventos y los comandos de voz.'),
+        row('Mapa del Dashboard', choice('dashMap', [['waze', 'Waze'], ['osm', 'CarDash']]), 'Con una ruta de CarDash activa se muestra siempre el mapa con la ruta.'),
         [0, 1, 2].map((slot) => row(`Dock, posición ${slot + 1}`, h('select', {
           'aria-label': `App del dock ${slot + 1}`,
           onchange: (e) => {
@@ -1021,11 +1131,32 @@ function ajustes(body) {
         row('Casa', place('home', home), home ? home.address : 'Sin dirección'),
         row('Trabajo', place('work', work), work ? work.address : 'Sin dirección'),
         row('Ubicación', button({ label: 'Reintentar GPS', onclick: () => gps.restart() }), { fix: 'GPS activo.', search: 'Buscando señal.', denied: 'Sin permiso. Actívalo en Ajustes del iPhone, Privacidad, Localización, Sitios web de Safari.', off: 'Inactivo.' }[gps.state])));
-    } else if (tab === 'atajos') {
+    } else if (tab === 'musica') {
       const field = (key, label, help) => row(label, textField(label, current.shortcuts[key], (value) => {
         store.update('settings', (s) => { s.shortcuts[key] = value; });
       }), help);
-      fill(body, h('p', { class: 'muted' }, 'Escribe cada nombre igual que en la app Atajos.'), h('div', { class: 'list' },
+      const connected = spotify.connected;
+      fill(body, title('Spotify'), h('div', { class: 'list' },
+        row('Client ID', textField('Client ID de Spotify', current.spotifyClientId, (value) => {
+          saveSetting('spotifyClientId', value);
+          draw();
+        }), 'Lo obtienes al crear tu app en developer.spotify.com. Requiere Spotify Premium.'),
+        row('Redirect URI', button({
+          label: 'Copiar',
+          onclick: async () => {
+            try {
+              await navigator.clipboard.writeText(spotify.redirectUri);
+              toast('Dirección copiada.');
+            } catch (error) {
+              toast(spotify.redirectUri);
+            }
+          }
+        }), `Regístrala idéntica en tu app de Spotify: ${spotify.redirectUri}`),
+        row(connected ? 'Spotify está conectado' : 'Conexión', connected
+          ? button({ label: 'Desconectar', kind: 'danger', onclick: disconnectSpotify })
+          : button({ label: 'Conectar', kind: 'primary', disabled: !current.spotifyClientId, onclick: connectSpotify }), spotify.error || (connected ? 'Spotify pide renovar el permiso cada 180 días.' : 'Se abre la página de Spotify para dar permiso.')),
+        !connected && spotify.waitingLogin ? row('¿Spotify volvió a Safari?', button({ label: 'Pegar dirección', onclick: pasteLogin }), 'Copia la dirección completa de Safari y pégala aquí.') : null),
+      title('Atajos'), h('p', { class: 'muted' }, 'Escribe cada nombre igual que en la app Atajos.'), h('div', { class: 'list' },
         field('play', 'Reproducir o pausar'), field('next', 'Siguiente'), field('prev', 'Anterior'),
         field('siri', 'Atajo del módulo Voz', 'Opcional. Por ejemplo, uno que use «Dictar texto».')));
     } else {
@@ -1052,14 +1183,56 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.0.0. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'));
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.1.0. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'));
     }
   };
 
-  setTabs([['apariencia', 'Apariencia'], ['conduccion', 'Conducción'], ['atajos', 'Atajos'], ['datos', 'Datos']], tab, (id) => { tab = id; draw(); });
+  setTabs([['apariencia', 'Apariencia'], ['conduccion', 'Conducción'], ['musica', 'Música'], ['datos', 'Datos']], tab, (id) => { tab = id; draw(); });
   draw();
+  let wasConnected = spotify.connected;
   const redraw = () => { if (tab === 'conduccion') draw(); };
-  return subscriptions([['data:places', redraw], ['gps-state', redraw]]);
+  const redrawSpotify = () => {
+    if (tab === 'musica' && spotify.connected !== wasConnected) draw();
+    wasConnected = spotify.connected;
+  };
+  return subscriptions([['data:places', redraw], ['gps-state', redraw], ['spotify', redrawSpotify]]);
+}
+
+async function completeLogin(address) {
+  try {
+    await finishLogin(address);
+    toast('Spotify está conectado.');
+    refreshPlayback();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+async function pasteLogin() {
+  const values = await modal({ title: 'Terminar la conexión', fields: [{ name: 'address', label: 'Dirección que quedó en Safari', type: 'url', required: true }], confirm: 'Conectar' });
+  if (values) await completeLogin(values.address);
+}
+
+/* Spotify vuelve a CarDash con ?code=… o ?error=… en la dirección. */
+async function spotifyReturn() {
+  const { href, search } = window.location;
+  const params = new URLSearchParams(search);
+  if (!params.has('state') || !(params.has('code') || params.has('error'))) return;
+  if (!spotify.waitingLogin) {
+    /* iOS abrió la vuelta en Safari, que no comparte datos con la app instalada. */
+    const values = await modal({
+      title: 'Falta un paso',
+      text: 'Copia esta dirección. Luego abre CarDash desde su ícono, entra en Ajustes, Música, y toca «Pegar dirección».',
+      fields: [{ name: 'address', label: 'Dirección', value: href }],
+      confirm: 'Copiar',
+      cancel: 'Cerrar'
+    });
+    window.history.replaceState(null, '', './');
+    if (values) navigator.clipboard.writeText(href).then(() => toast('Dirección copiada.'), () => toast('No se pudo copiar.'));
+    return;
+  }
+  window.history.replaceState(null, '', './');
+  await completeLogin(href);
 }
 
 async function saveBackup() {
@@ -1083,16 +1256,6 @@ async function saveBackup() {
 /* ---------- Dashboard ---------- */
 const dashMap = mapOverlay();
 
-function drawDashAgenda() {
-  const [event] = upcoming();
-  const { home, work } = store.get('places');
-  const place = (kind, saved, icon) => h('button', { class: 'dash-place', onclick: () => goFixed(kind), 'aria-label': saved ? `Ir a ${PLACE_NAMES[kind]}` : `Guardar ${PLACE_NAMES[kind]}` }, symbol(icon), PLACE_NAMES[kind]);
-  fill($('dash-agenda'),
-    h('button', { class: 'dash-event', onclick: () => openApp('agenda') },
-      h('b', {}, event ? eventTime(event) : 'Agenda'), h('span', { class: 'what' }, event ? event.title : 'Sin eventos próximos')),
-    place('home', home, 'house'), place('work', work, 'briefcase'));
-}
-
 function drawDashWeather() {
   const cache = cachedWeather();
   if (!cache) {
@@ -1106,37 +1269,71 @@ function drawDashWeather() {
       Date.now() - cache.at > 3600000 ? h('span', { class: 'muted small' }, `De las ${formatTime(new Date(cache.at))}`) : null));
 }
 
-function drawDashNow() {
-  const on = Boolean(radio.station);
-  $('dash-now').classList.toggle('playing', radio.state === 'playing');
-  fill($('dash-now'),
-    h('div', { class: 'row' }, appTile(on ? 'reproduciendo' : 'musica'),
-      h('span', { class: 'ellipsis' }, h('b', {}, on ? radio.station.name : 'Música'), h('span', { class: 'muted small' }, ` ${on ? radioStatus() : 'Con Atajos'}`))),
-    transport(media, radio.active));
+const dashNow = nowPlaying($('dash-now'));
+
+/* El mapa incrustable oficial de Waze muestra un punto fijo: para seguir al auto se carga
+   otro encima, centrado en la nueva posición, y se retira el anterior cuando está listo. */
+const WAZE_MOVE_M = 250;
+const WAZE_WAIT_MS = 20000;
+const waze = { box: h('div', { class: 'waze-map' }), center: null, at: 0 };
+
+function loadWaze() {
+  const here = gps.last;
+  if (!here || !navigator.onLine) return;
+  if (waze.center && (haversine(waze.center, here) < WAZE_MOVE_M || Date.now() - waze.at < WAZE_WAIT_MS)) return;
+  waze.center = { lat: here.lat, lon: here.lon };
+  waze.at = Date.now();
+  const params = new URLSearchParams({ zoom: 16, lat: here.lat.toFixed(5), lon: here.lon.toFixed(5), pin: 1 });
+  const frame = h('iframe', { title: 'Mapa de Waze', src: `https://embed.waze.com/es/iframe?${params}` });
+  frame.addEventListener('load', () => {
+    if (!frame.isConnected) return;
+    frame.classList.add('ready');
+    setTimeout(() => {
+      while (frame.previousElementSibling) frame.previousElementSibling.remove();
+    }, 400);
+  });
+  waze.box.append(frame);
 }
 
-function drawDash() {
-  drawDashAgenda();
-  drawDashWeather();
-  drawDashNow();
+const wazeOpen = h('button', { class: 'waze-open', 'aria-label': 'Abrir Waze', onclick: () => openLink(links.waze()) }, appTile('waze'));
+const whereTo = h('button', { class: 'where-to', onclick: () => openApp('mapas') }, symbol('search'), '¿A dónde vas?');
+const mapsCover = h('button', { style: 'position:absolute;inset:0;z-index:3', 'aria-label': 'Abrir Mapas', onclick: () => openApp('mapas') });
+
+function drawDashMap() {
+  if (currentView() !== 'dash') return;
+  const useWaze = settings().dashMap === 'waze' && nav.state !== 'active';
+  waze.box.hidden = !useWaze || !waze.center || !navigator.onLine;
+  $('dash-map').classList.toggle('with-waze', useWaze);
+  wazeOpen.hidden = !useWaze;
+  whereTo.hidden = !useWaze;
+  mapsCover.hidden = useWaze;
+  if (useWaze) {
+    loadWaze();
+    waze.box.hidden = !waze.center || !navigator.onLine;
+  } else if (!$('dash-map').querySelector('.map-host')) {
+    mapView.follow = true;
+    mapView.mount($('dash-map'));
+  }
   dashMap.draw();
+  if (useWaze && navigator.onLine && gps.state !== 'denied' && waze.center) dashMap.note.hidden = true;
 }
 
 function startDash() {
-  $('dash-map').append(dashMap.card, dashMap.speed, dashMap.note,
-    h('button', { style: 'position:absolute;inset:0;z-index:3', 'aria-label': 'Abrir Mapas', onclick: () => openApp('mapas') }));
+  $('dash-map').append(waze.box, dashMap.card, dashMap.speed, dashMap.note, whereTo, wazeOpen, mapsCover);
   $('dash-weather').addEventListener('click', () => openApp('clima'));
-  dashMap.events.forEach(([name, handler]) => bus.on(name, handler));
+  dashMap.events.forEach(([name]) => bus.on(name, drawDashMap));
   bus.on('view', (name) => {
     if (name !== 'dash') return;
-    mapView.follow = true;
-    mapView.mount($('dash-map'));
-    drawDash();
+    drawDashMap();
+    drawDashWeather();
+    dashNow.draw();
     refreshWeather();
   });
-  ['data:events', 'data:places', 'data:settings', 'minute'].forEach((name) => bus.on(name, drawDashAgenda));
   bus.on('weather', drawDashWeather);
-  bus.on('radio', drawDashNow);
+  bus.on('radio', dashNow.draw);
+  bus.on('spotify', dashNow.draw);
+  bus.on('data:settings', dashNow.draw);
+  setInterval(() => { if (currentView() === 'dash') dashNow.progress(); }, 500);
 }
 
 /* ---------- Apertura de apps ---------- */
@@ -1186,9 +1383,12 @@ async function start() {
   if ('serviceWorker' in navigator && window.isSecureContext) {
     navigator.serviceWorker.register('./sw.js').catch((error) => console.warn('Service worker no disponible:', error.message));
   }
+  watchPlayback(() => ['dash', 'reproduciendo'].includes(currentView()));
+  bus.on('spotify-error', toast);
   await safetyNotice();
   wakeLock.set(settings().wakeLock);
   gps.start();
+  await spotifyReturn();
 }
 
 start();
