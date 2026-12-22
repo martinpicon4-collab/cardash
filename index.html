@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="es" data-theme="dia" data-dock="derecha">
+<head>
+  <meta charset="utf-8">
+  <title>CarDash</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="description" content="Panel para el auto en iPhone horizontal: mapa, música, radio, teléfono, agenda y clima.">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="CarDash">
+  <meta name="format-detection" content="telephone=no">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta name="theme-color" content="#1E0108">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" href="./assets/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" sizes="180x180" href="./assets/icon-180.png">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+  <link rel="stylesheet" href="./css/styles.css">
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+
+  <!-- Fondo: capas de ondas trazadas sobre la foto de referencia. Los colores vienen de styles.css. -->
+  <svg id="wallpaper" viewBox="14 24 1344 752" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="w-dark" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" class="s-dark1"/><stop offset="1" class="s-dark2"/>
+      </linearGradient>
+      <linearGradient id="w-red" gradientUnits="userSpaceOnUse" x1="560" y1="60" x2="480" y2="480">
+        <stop offset="0" class="s-red2"/><stop offset=".5" class="s-red1"/>
+        <stop offset=".72" class="s-orange2"/><stop offset="1" class="s-orange1"/>
+      </linearGradient>
+      <linearGradient id="w-orange" gradientUnits="userSpaceOnUse" x1="760" y1="150" x2="980" y2="560">
+        <stop offset="0" class="s-amber"/><stop offset=".34" class="s-orange1"/>
+        <stop offset=".62" class="s-pink1"/><stop offset="1" class="s-pink2"/>
+      </linearGradient>
+      <linearGradient id="w-purple" gradientUnits="userSpaceOnUse" x1="60" y1="620" x2="980" y2="560">
+        <stop offset="0" class="s-violet1"/><stop offset=".36" class="s-violet2"/>
+        <stop offset=".68" class="s-magenta"/><stop offset="1" class="s-pink2"/>
+      </linearGradient>
+      <linearGradient id="w-cyan" gradientUnits="userSpaceOnUse" x1="1080" y1="545" x2="1010" y2="790">
+        <stop offset="0" class="s-ice"/><stop offset=".45" class="s-cyan1"/><stop offset="1" class="s-cyan2"/>
+      </linearGradient>
+      <radialGradient id="w-blue">
+        <stop offset="0" class="s-blue"/><stop offset="1" class="s-blue" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="w-ember">
+        <stop offset="0" class="s-ember"/><stop offset="1" class="s-ember" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="w-blush">
+        <stop offset="0" class="s-pink1"/><stop offset="1" class="s-pink1" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="w-crest" gradientUnits="userSpaceOnUse" x1="560" y1="0" x2="800" y2="0">
+        <stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#fff"/>
+      </linearGradient>
+      <mask id="w-crest-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="1370" height="800">
+        <rect width="1370" height="800" fill="url(#w-crest)"/>
+      </mask>
+      <clipPath id="w-orange-clip">
+        <path d="M14 410 C110 310 190 240 300 194 C400 152 520 112 640 90 C740 70 810 50 880 24 H1358 V776 H14Z"/>
+      </clipPath>
+      <clipPath id="w-purple-clip">
+        <path d="M14 650 C90 594 170 540 280 494 C350 466 430 456 520 462 C600 468 640 482 700 476 C800 466 900 440 1000 470 L1358 620 V776 H14Z"/>
+      </clipPath>
+    </defs>
+    <rect x="14" y="24" width="1344" height="752" fill="url(#w-dark)"/>
+    <path d="M14 410 C110 310 190 240 300 194 C400 152 520 112 640 90 C740 70 810 50 880 24 H1358 V776 H14Z" fill="url(#w-red)"/>
+    <g mask="url(#w-crest-mask)">
+      <path d="M520 336 C600 270 690 206 800 168 C880 142 960 136 1060 146 C1150 154 1250 186 1358 250 V776 H520Z" fill="url(#w-orange)"/>
+    </g>
+    <g clip-path="url(#w-orange-clip)">
+      <ellipse cx="760" cy="440" rx="230" ry="110" fill="url(#w-ember)" transform="rotate(-18 760 440)"/>
+      <ellipse cx="1130" cy="390" rx="280" ry="170" fill="url(#w-blush)"/>
+    </g>
+    <path d="M14 650 C90 594 170 540 280 494 C350 466 430 456 520 462 C600 468 640 482 700 476 C800 466 860 500 960 560 L1358 620 V776 H14Z" fill="url(#w-purple)"/>
+    <g clip-path="url(#w-purple-clip)">
+      <ellipse cx="330" cy="800" rx="360" ry="190" fill="url(#w-blue)"/>
+    </g>
+    <path d="M590 776 C700 756 780 706 850 646 C920 586 980 548 1070 542 C1170 538 1270 566 1358 600 V776Z" fill="url(#w-cyan)"/>
+  </svg>
+
+  <div id="frame">
+    <main id="stage">
+      <section id="view-home" class="view" aria-label="Aplicaciones">
+        <div id="pages"></div>
+        <div id="dots" role="group" aria-label="Páginas"></div>
+      </section>
+
+      <section id="view-dash" class="view" aria-label="Dashboard" hidden>
+        <div class="card dash-map" id="dash-map"></div>
+        <div class="dash-side">
+          <div class="card dash-agenda" id="dash-agenda"></div>
+          <button type="button" class="card dash-weather" id="dash-weather"></button>
+          <div class="card dash-now" id="dash-now"></div>
+        </div>
+      </section>
+
+      <section id="view-module" class="view" hidden>
+        <div class="card panel" id="panel">
+          <header class="panel-head">
+            <h1 id="panel-title"></h1>
+            <div id="panel-tabs" class="tabs" role="group" aria-label="Secciones"></div>
+            <div id="panel-actions" class="panel-actions"></div>
+          </header>
+          <div id="panel-body" class="panel-body"></div>
+        </div>
+      </section>
+    </main>
+
+    <nav id="dock" aria-label="Dock">
+      <div class="dock-inner">
+        <div class="dock-status">
+          <time id="clock">--:--</time>
+          <div class="dock-signals">
+            <span id="net" role="img" aria-label="Con conexión"></span>
+            <span id="gps" role="img" aria-label="GPS inactivo"></span>
+          </div>
+        </div>
+        <div id="dock-apps" class="dock-apps"></div>
+        <button type="button" id="home-button" aria-label="Abrir Dashboard"></button>
+      </div>
+    </nav>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="dimmer" aria-hidden="true"></div>
+
+  <div id="rotate" role="alert">
+    <span id="rotate-icon" aria-hidden="true"></span>
+    <strong>Gira el iPhone</strong>
+    <p>CarDash funciona en horizontal. Si no gira, desactiva el bloqueo de rotación en el Centro de control.</p>
+  </div>
+
+  <noscript><p class="noscript">CarDash necesita JavaScript para funcionar.</p></noscript>
+</body>
+</html>
