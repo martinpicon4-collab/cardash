@@ -9,7 +9,7 @@ import {
   POIS, cachedWeather, getWeather, haversine, links, maneuverIcon, openLink, parseIcs, parseVcf, radio, searchPlaces, searchPoi, voice, wakeLock, weatherInfo, cleanPhone
 } from './services.js';
 import { connectSpotify, disconnectSpotify, finishLogin, refreshPlayback, resetListening, spotify, spotifyControls, watchPlayback } from './spotify.js';
-import { formatDistance, formatDuration, gps, nav, resetTrip, road, speedIn, tripStats } from './map.js';
+import { formatDistance, formatDuration, gps, nav, resetTrip, road, speedIn, tripStats, turnAround } from './map.js';
 import { mapView, saveFonts } from './mapview.js';
 import { inZone, loadZone, searchZone } from './zona.js';
 
@@ -1223,7 +1223,7 @@ function ajustes(body) {
         field('siri', 'Atajo del módulo Voz', 'Opcional. Por ejemplo, uno que use «Dictar texto».')));
     } else {
       fill(body, h('div', { class: 'list' },
-        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.3.0. Las versiones nuevas se instalan solas al abrir la app.'),
+        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.3.1. Las versiones nuevas se instalan solas al abrir la app.'),
         row('Exportar respaldo', button({ label: 'Exportar', onclick: saveBackup }), 'Incluye contactos y direcciones. Guárdalo en un lugar privado.'),
         row('Importar respaldo', button({
           label: 'Importar',
@@ -1246,7 +1246,7 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.3.0. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.3.1. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
       h('p', { class: 'muted small', style: 'margin-top:6px' }, 'Mapa y calles: © colaboradores de OpenStreetMap (ODbL), © OpenMapTiles, OpenFreeMap y Overture Maps. Edificios: OpenStreetMap, Microsoft y Google Open Buildings (ODbL). Direcciones y nombres agregados: OpenAddresses (CC BY 4.0). Rutas fuera de Talca y Linares: OSRM. Mapa dibujado con MapLibre.'));
     }
   };
@@ -1337,12 +1337,14 @@ const dashNow = nowPlaying($('dash-now'));
 
 const whereTo = h('button', { class: 'where-to', onclick: () => openApp('mapas') }, symbol('search'), '¿A dónde vas?');
 const endRoute = h('div', { class: 'end-route', hidden: true }, button({ label: 'Terminar ruta', kind: 'danger', onclick: () => nav.cancel() }));
+const turnMap = h('div', { class: 'map-tools' }, iconButton('Girar el mapa', 'turn', turnAround));
 const mapsCover = h('button', { style: 'position:absolute;inset:0;z-index:3', 'aria-label': 'Abrir Mapas', onclick: () => openApp('mapas') });
 
 function drawDashMap() {
   if (currentView() !== 'dash') return;
   const guiding = nav.state === 'active' || nav.state === 'loading' || nav.state === 'error';
   whereTo.hidden = guiding;
+  turnMap.hidden = guiding || gps.state !== 'fix' || (gps.speed || 0) >= 7;
   endRoute.hidden = !guiding;
   if (!$('dash-map').querySelector('.map-host')) {
     mapView.mount($('dash-map'), { bottom: 86 });
@@ -1352,7 +1354,7 @@ function drawDashMap() {
 }
 
 function startDash() {
-  $('dash-map').append(dashMap.card, dashMap.speed, dashMap.street, dashMap.note, whereTo, endRoute, mapsCover);
+  $('dash-map').append(dashMap.card, turnMap, dashMap.speed, dashMap.street, dashMap.note, whereTo, endRoute, mapsCover);
   $('dash-weather').addEventListener('click', () => openApp('clima'));
   dashMap.events.forEach(([name]) => bus.on(name, drawDashMap));
   bus.on('view', (name) => {

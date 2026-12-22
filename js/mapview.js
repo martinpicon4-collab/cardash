@@ -107,7 +107,7 @@ function style() {
         filter: ['all', ['match', ['get', 'oneway'], [1, -1], true, false], ['!', kind('path', 'rail', 'service')]],
         layout: {
           'symbol-placement': 'line', 'symbol-spacing': 130, 'icon-image': 'sentido', 'icon-size': byZoom(15, 0.42, 17, 0.8, 19, 1.4), 'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map',
-          'icon-rotate': ['case', ['==', ['get', 'oneway'], -1], 180, 0], 'icon-keep-upright': false, 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'icon-padding': 0
+          'icon-rotate': ['case', ['==', ['get', 'oneway'], -1], 180, 0], 'icon-keep-upright': false, 'icon-ignore-placement': true, 'icon-padding': 0
         }
       },
       streetNames('nombres-calles', { source: 'mapa', 'source-layer': 'transportation_name', filter: ['!', kind('path')] }),

@@ -24,6 +24,7 @@ export function formatDuration(seconds) {
 }
 
 /* ---------- GPS ---------- */
+const SLOW_KMH = 7; // por debajo, el rumbo del GPS es ruido
 /* Detenido, el iPhone puede espaciar las lecturas; en marcha, 15 s sin datos es señal perdida. */
 const staleAfter = (position) => (position.speed > 5 ? 15000 : 60000);
 
@@ -83,10 +84,10 @@ function onPosition({ coords, timestamp }) {
       else if (derived <= 200) position.speed = derived; // un valor mayor es un salto del GPS
     }
   }
-  /* Detenido no hay rumbo: vale el último conocido, también el del viaje anterior si se sigue en el mismo lugar. */
-  if ((position.speed || 0) < 5) {
+  /* Detenido no hay rumbo fiable: vale el último en marcha, también el del viaje anterior si se sigue en el mismo lugar. */
+  if ((position.speed || 0) < SLOW_KMH) {
     const before = previous || store.get('lastPosition');
-    if (before && Number.isFinite(before.heading) && haversine(before, position) < 150) position.heading = before.heading;
+    position.heading = before && Number.isFinite(before.heading) && haversine(before, position) < 150 ? before.heading : null;
   }
 
   gps.position = position;
@@ -116,13 +117,36 @@ document.addEventListener('visibilitychange', () => {
   }
 });
 
-/* Dónde dibujar el auto: sobre la calle y mirando hacia donde avanza. */
+/* Dónde dibujar el auto: sobre la calle y mirando hacia donde avanza. Estacionado, el GPS suele caer dentro
+   de la vereda o de una casa, así que se busca la calle más lejos que en marcha. */
+const PARKED_REACH = 60;
+const DRIVING_REACH = 30;
+let parked = null; // {at, spot}: detenido, el auto no salta de una calle a otra por el vaivén del GPS
+let turned = null; // rumbo elegido con el botón de girar, válido hasta volver a avanzar
+
 export function carPlace(position) {
-  const heading = Number.isFinite(position.heading) ? position.heading : null;
-  const moving = (position.speed || 0) >= 5;
-  const spot = onRoad(position, heading);
-  if (!spot || (moving && !spot.aligned)) return { lat: position.lat, lon: position.lon, heading };
-  return { lat: spot.lat, lon: spot.lon, heading: spot.bearing };
+  const raw = { lat: position.lat, lon: position.lon, heading: Number.isFinite(position.heading) ? position.heading : null };
+  if ((position.speed || 0) >= SLOW_KMH && raw.heading !== null) {
+    parked = null;
+    turned = null;
+    const spot = onRoad(position, raw.heading, DRIVING_REACH);
+    return spot && spot.aligned ? { lat: spot.lat, lon: spot.lon, heading: spot.bearing } : raw;
+  }
+  if (!parked || (position.speed || 0) > 2 || haversine(parked.at, position) > 25) {
+    const spot = onRoad(position, raw.heading, PARKED_REACH);
+    parked = spot && { at: position, spot };
+  }
+  const place = parked ? { lat: parked.spot.lat, lon: parked.spot.lon, heading: parked.spot.bearing } : raw;
+  return turned === null ? place : { ...place, heading: turned };
+}
+
+/* Da media vuelta al mapa cuando el auto detenido mira al otro lado. */
+export function turnAround() {
+  if (!gps.position) return;
+  turned = ((carPlace(gps.position).heading || 0) + 180) % 360;
+  gps.position.heading = turned;
+  store.set('lastPosition', { lat: gps.position.lat, lon: gps.position.lon, heading: turned });
+  bus.emit('gps', gps.position);
 }
 
 /* ---------- Viaje ---------- */

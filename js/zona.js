@@ -336,11 +336,11 @@ function snap(g, p, { heading = null, reach = 1, arrival = false } = {}) {
 const roadName = (g, e) => g.names[g.name[e]] || (g.ref[e] ? `Ruta ${g.names[g.ref[e]]}` : '');
 
 /* Lugar del auto sobre la calzada y rumbo de la calle. Sin rumbo conocido, se usa el sentido del tránsito.
-   Devuelve null fuera de la zona, lejos de una calle o si el plano aún no se carga. */
-export function onRoad(position, heading) {
+   Devuelve null fuera de la zona, a más de reach metros de una calle o si el plano aún no se carga. */
+export function onRoad(position, heading, reach) {
   if (!streets || !inZone(position)) return null;
   const hit = snap(streets, position, { heading });
-  if (!hit || hit.off > Math.min(30, Math.max(16, position.accuracy || 0))) return null;
+  if (!hit || hit.off > reach) return null;
   const flags = streets.flags[hit.edge];
   const back = (hit.bearing + 180) % 360;
   const gap = (value) => Math.abs(turnBetween(value, heading === null ? 0 : heading));
