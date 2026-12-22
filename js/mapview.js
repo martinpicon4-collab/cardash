@@ -2,8 +2,8 @@
 
 import { bus, settings } from './config.js';
 import { symbol } from './icons.js';
-import { alongRoute, gps, nav } from './map.js';
-import { savedFile, zoneTile } from './zona.js';
+import { alongRoute, carPlace, gps, nav } from './map.js';
+import { savedFile, zoneLabels, zoneTile } from './zona.js';
 
 const LIBRARY = '../vendor/maplibre/maplibre-gl.mjs';
 const ONLINE_TILES = 'https://tiles.openfreemap.org/planet';
@@ -30,7 +30,12 @@ const palette = () => PALETTE[document.documentElement.dataset.theme] || PALETTE
 /* ---------- Estilo ---------- */
 const byZoom = (...stops) => ['interpolate', ['exponential', 1.6], ['zoom'], ...stops];
 const kind = (...names) => ['match', ['get', 'class'], names, true, false];
+/* Detalles que no sirven para orientarse al conducir. */
+const HIDDEN = ['gate', 'lift_gate', 'bollard', 'swimming_pool', 'waste_basket', 'bicycle_parking', 'pitch', 'playground', 'art_gallery', 'recycling', 'toilets', 'shelter', 'atm', 'parking', 'bus', 'office'];
 const NAME = ['coalesce', ['get', 'name'], ''];
+
+const empty = () => ({ type: 'FeatureCollection', features: [] });
+let labels = empty(); // nombres de calles que faltan en el mapa
 
 function style() {
   const c = palette();
@@ -47,13 +52,27 @@ function style() {
     layout: { 'line-cap': 'round', 'line-join': 'round' },
     paint: { 'line-color': color, 'line-width': byZoom(...stops.map((v, i) => (i % 2 ? v + extra : v))) }
   });
+  const streetNames = (id, source, minzoom = 13) => ({
+    id, type: 'symbol', ...source, minzoom,
+    layout: {
+      'symbol-placement': 'line', 'text-field': NAME, 'text-font': ['Noto Sans Bold'], 'text-size': byZoom(13, 12, 17, 17), 'symbol-spacing': 230, 'text-padding': 6,
+      'symbol-sort-key': ['match', ['get', 'class'], ['motorway', 'trunk'], 0, ['primary', 'secondary'], 1, 'tertiary', 2, 3]
+    },
+    paint: { 'text-color': c.text, 'text-halo-color': c.halo, 'text-halo-width': 2 }
+  });
+  const places = (id, filter, minzoom) => ({
+    id, type: 'symbol', source: 'mapa', 'source-layer': 'poi', minzoom, filter: ['all', ['has', 'name'], filter],
+    layout: { 'text-field': NAME, 'text-font': ['Noto Sans Regular'], 'text-size': 13, 'text-max-width': 8, 'text-padding': 14, 'symbol-sort-key': ['get', 'rank'] },
+    paint: { 'text-color': c.soft, 'text-halo-color': c.halo, 'text-halo-width': 1.6 }
+  });
   return {
     version: 8,
     glyphs: 'zona://letras/{fontstack}/{range}',
     sources: {
       mapa: { type: 'vector', tiles: ['zona://mapa/{z}/{x}/{y}'], minzoom: 0, maxzoom: 14, attribution: '© OpenMapTiles © OpenStreetMap' },
       ruta: { type: 'geojson', data: empty(), tolerance: 0.2 },
-      giro: { type: 'geojson', data: empty() }
+      giro: { type: 'geojson', data: empty() },
+      nombres: { type: 'geojson', data: labels }
     },
     sky: { 'sky-color': c.sky, 'horizon-color': c.horizon, 'fog-color': c.horizon, 'fog-ground-blend': 0.72, 'horizon-fog-blend': 0.6, 'sky-horizon-blend': 0.8 },
     light: { anchor: 'viewport', color: '#FFFFFF', intensity: 0.22 },
@@ -79,19 +98,22 @@ function style() {
           'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 4], 'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0], 'fill-extrusion-opacity': 0.72
         }
       },
+      { /* Contornos detectados en imágenes satelitales: no traen altura, así que se dibujan bajos. */
+        id: 'casas', type: 'fill-extrusion', source: 'mapa', 'source-layer': 'casas', minzoom: 15,
+        paint: { 'fill-extrusion-color': c.building, 'fill-extrusion-height': 3, 'fill-extrusion-opacity': 0.6 }
+      },
       {
-        id: 'nombres-calles', type: 'symbol', source: 'mapa', 'source-layer': 'transportation_name', minzoom: 13, filter: ['!', kind('path')],
+        id: 'sentidos', type: 'symbol', source: 'mapa', 'source-layer': 'transportation', minzoom: 15,
+        filter: ['all', ['match', ['get', 'oneway'], [1, -1], true, false], ['!', kind('path', 'rail', 'service')]],
         layout: {
-          'symbol-placement': 'line', 'text-field': NAME, 'text-font': ['Noto Sans Bold'], 'text-size': byZoom(13, 12, 17, 17), 'symbol-spacing': 230, 'text-padding': 6,
-          'symbol-sort-key': ['match', ['get', 'class'], ['motorway', 'trunk'], 0, ['primary', 'secondary'], 1, 'tertiary', 2, 3]
-        },
-        paint: { 'text-color': c.text, 'text-halo-color': c.halo, 'text-halo-width': 2 }
+          'symbol-placement': 'line', 'symbol-spacing': 130, 'icon-image': 'sentido', 'icon-size': byZoom(15, 0.42, 17, 0.8, 19, 1.4), 'icon-rotation-alignment': 'map', 'icon-pitch-alignment': 'map',
+          'icon-rotate': ['case', ['==', ['get', 'oneway'], -1], 180, 0], 'icon-keep-upright': false, 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'icon-padding': 0
+        }
       },
-      {
-        id: 'servicios', type: 'symbol', source: 'mapa', 'source-layer': 'poi', minzoom: 15.5, filter: kind('fuel', 'hospital', 'pharmacy', 'grocery', 'police', 'fire_station', 'college', 'bank'),
-        layout: { 'text-field': NAME, 'text-font': ['Noto Sans Regular'], 'text-size': 13, 'text-max-width': 8, 'text-padding': 14 },
-        paint: { 'text-color': c.soft, 'text-halo-color': c.halo, 'text-halo-width': 1.6 }
-      },
+      streetNames('nombres-calles', { source: 'mapa', 'source-layer': 'transportation_name', filter: ['!', kind('path')] }),
+      streetNames('nombres-agregados', { source: 'nombres' }, 14.5),
+      places('servicios', kind('fuel', 'hospital', 'pharmacy', 'police', 'fire_station', 'college', 'school', 'stadium', 'railway'), 15),
+      places('lugares', ['all', ['!', kind('fuel', 'hospital', 'pharmacy', 'police', 'fire_station', 'college', 'school', 'stadium', 'railway', ...HIDDEN)], ['<=', ['get', 'rank'], 20]], 16.2),
       {
         id: 'barrios', type: 'symbol', source: 'mapa', 'source-layer': 'place', minzoom: 12, maxzoom: 15, filter: kind('suburb', 'village', 'hamlet'),
         layout: { 'text-field': NAME, 'text-font': ['Noto Sans Regular'], 'text-size': 14, 'text-max-width': 8 },
@@ -106,7 +128,6 @@ function style() {
   };
 }
 
-const empty = () => ({ type: 'FeatureCollection', features: [] });
 const shape = (type, coordinates) => ({ type: 'Feature', properties: {}, geometry: { type, coordinates } });
 const pair = (p) => [p.lon, p.lat];
 
@@ -266,7 +287,15 @@ function createMap() {
         mapView.follow = false;
         bus.emit('map-follow');
       });
-      created.on('style.load', drawRoute);
+      created.on('style.load', () => {
+        addArrow(created);
+        drawRoute();
+      });
+      zoneLabels().then((list) => {
+        labels = { type: 'FeatureCollection', features: list.map(({ name, line }) => ({ ...shape('LineString', line), properties: { name } })) };
+        created.getSource('nombres')?.setData(labels);
+        onFix(); // el plano de calles ya permite ajustar el auto a la calzada
+      }).catch((error) => console.info(`Faltan nombres de calles: ${error.message}`));
       created.on('error', ({ error }) => console.info(`Mapa: ${error && error.message}`));
       map = created;
       new ResizeObserver(() => { if (root.isConnected && canvas.clientWidth) { map.resize(); jump = true; wake(); } }).observe(canvas);
@@ -282,6 +311,18 @@ function createMap() {
     bus.emit('map-tiles');
   })();
   return creating;
+}
+
+/* Flecha de sentido único. Se dibuja aquí para no depender de otra imagen. */
+function addArrow(target) {
+  if (target.hasImage('sentido')) return;
+  const size = 44;
+  const brush = Object.assign(document.createElement('canvas'), { width: size, height: size }).getContext('2d');
+  brush.fillStyle = document.documentElement.dataset.theme === 'noche' ? '#C9D2E2' : '#6F7785';
+  brush.beginPath();
+  [[2, 17], [24, 17], [24, 8], [42, 22], [24, 36], [24, 27], [2, 27]].forEach(([x, y]) => brush.lineTo(x, y));
+  brush.fill();
+  target.addImage('sentido', brush.getImageData(0, 0, size, size), { pixelRatio: 2 });
 }
 
 function createCar() {
@@ -363,14 +404,15 @@ function onFix() {
   if (!map || !here) return;
   const live = gps.position;
   const onRoute = nav.state === 'active' && nav.progress && nav.progress.off < ON_ROUTE_M;
+  const spot = carPlace(live || here);
   fix = {
-    lat: here.lat, lon: here.lon, at: performance.now(), speed: live && gps.state === 'fix' ? (live.speed || 0) / 3.6 : 0,
-    heading: live && Number.isFinite(live.heading) ? live.heading : null, along: onRoute ? nav.progress.done : null
+    lat: spot.lat, lon: spot.lon, at: performance.now(), speed: live && gps.state === 'fix' ? (live.speed || 0) / 3.6 : 0,
+    heading: spot.heading, along: onRoute ? nav.progress.done : null
   };
   if (onRoute) map.getSource('ruta')?.setData(remaining(nav.progress.done));
   car.getElement().classList.toggle('stale', gps.state !== 'fix');
   if (!shown.set) {
-    Object.assign(shown, { lat: here.lat, lon: here.lon, bearing: fix.heading || 0, along: fix.along || 0, set: true });
+    Object.assign(shown, { lat: spot.lat, lon: spot.lon, bearing: fix.heading || 0, along: fix.along || 0, set: true });
     car.setLngLat(pair(here)).addTo(map);
   }
   drawTurn();

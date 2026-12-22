@@ -2,7 +2,7 @@
 
 import { bus, store, settings } from './config.js';
 import { getRoute, haversine, withText } from './services.js';
-import { inZone, roadAt, routeZone } from './zona.js';
+import { inZone, onRoad, roadAt, routeZone } from './zona.js';
 
 /* ---------- Unidades ---------- */
 export const speedIn = (kmh) => Math.round(settings().unit === 'mph' ? kmh / 1.609344 : kmh);
@@ -83,7 +83,11 @@ function onPosition({ coords, timestamp }) {
       else if (derived <= 200) position.speed = derived; // un valor mayor es un salto del GPS
     }
   }
-  if (position.heading === null && previous && (position.speed || 0) < 5) position.heading = previous.heading;
+  /* Detenido no hay rumbo: vale el último conocido, también el del viaje anterior si se sigue en el mismo lugar. */
+  if ((position.speed || 0) < 5) {
+    const before = previous || store.get('lastPosition');
+    if (before && Number.isFinite(before.heading) && haversine(before, position) < 150) position.heading = before.heading;
+  }
 
   gps.position = position;
   setGps('fix');
@@ -91,7 +95,7 @@ function onPosition({ coords, timestamp }) {
   trackRoute(position);
   if (Date.now() - lastSaved > 30000) {
     lastSaved = Date.now();
-    store.set('lastPosition', { lat: position.lat, lon: position.lon });
+    store.set('lastPosition', { lat: position.lat, lon: position.lon, heading: position.heading });
   }
   bus.emit('gps', position);
 }
@@ -111,6 +115,15 @@ document.addEventListener('visibilitychange', () => {
     saveTrip();
   }
 });
+
+/* Dónde dibujar el auto: sobre la calle y mirando hacia donde avanza. */
+export function carPlace(position) {
+  const heading = Number.isFinite(position.heading) ? position.heading : null;
+  const moving = (position.speed || 0) >= 5;
+  const spot = onRoad(position, heading);
+  if (!spot || (moving && !spot.aligned)) return { lat: position.lat, lon: position.lon, heading };
+  return { lat: spot.lat, lon: spot.lon, heading: spot.bearing };
+}
 
 /* ---------- Viaje ---------- */
 const TRIP_GAP_MS = 3 * 3600 * 1000;

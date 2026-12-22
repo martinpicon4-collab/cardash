@@ -1223,7 +1223,7 @@ function ajustes(body) {
         field('siri', 'Atajo del módulo Voz', 'Opcional. Por ejemplo, uno que use «Dictar texto».')));
     } else {
       fill(body, h('div', { class: 'list' },
-        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.2.2. Las versiones nuevas se instalan solas al abrir la app.'),
+        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.3.0. Las versiones nuevas se instalan solas al abrir la app.'),
         row('Exportar respaldo', button({ label: 'Exportar', onclick: saveBackup }), 'Incluye contactos y direcciones. Guárdalo en un lugar privado.'),
         row('Importar respaldo', button({
           label: 'Importar',
@@ -1246,8 +1246,8 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.2.2. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
-      h('p', { class: 'muted small', style: 'margin-top:6px' }, 'Mapa y calles: © colaboradores de OpenStreetMap (ODbL), © OpenMapTiles, OpenFreeMap y Overture Maps. Direcciones: OpenAddresses (CC BY 4.0). Rutas fuera de Talca y Linares: OSRM. Mapa dibujado con MapLibre.'));
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.3.0. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
+      h('p', { class: 'muted small', style: 'margin-top:6px' }, 'Mapa y calles: © colaboradores de OpenStreetMap (ODbL), © OpenMapTiles, OpenFreeMap y Overture Maps. Edificios: OpenStreetMap, Microsoft y Google Open Buildings (ODbL). Direcciones y nombres agregados: OpenAddresses (CC BY 4.0). Rutas fuera de Talca y Linares: OSRM. Mapa dibujado con MapLibre.'));
     }
   };
 

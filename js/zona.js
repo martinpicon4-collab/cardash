@@ -2,7 +2,7 @@
    Datos: OpenStreetMap y Overture Maps (calles y lugares), OpenAddresses (direcciones) y OpenFreeMap (mapa). */
 
 /* Al renovar los archivos de data/, sube este número para descartar la copia anterior. */
-const DATA_CACHE = 'datos-cardash-1';
+const DATA_CACHE = 'datos-cardash-2';
 const FILES = { calles: './data/maule/calles.bin', lugares: './data/maule/lugares.bin', mapa: './data/maule/mapa.bin' };
 export const ZONE_BOX = { west: -71.8, south: -35.95, east: -71.45, north: -35.34 };
 
@@ -38,6 +38,7 @@ async function dropOldData() {
 const unzip = (data) => new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip')));
 
 const pending = {};
+let streets = null; // plano de calles, una vez cargado
 
 /* Carga cada archivo una sola vez. Si falla, el siguiente intento vuelve a pedirlo. */
 function once(name, load) {
@@ -51,7 +52,10 @@ function once(name, load) {
 }
 
 const readJson = async (name) => unzip(await (await savedFile(FILES[name])).arrayBuffer()).json();
-const loadStreets = () => once('calles', async () => buildGraph(await readJson('calles')));
+const loadStreets = () => once('calles', async () => {
+  streets = buildGraph(await readJson('calles'));
+  return streets;
+});
 const loadPlaces = () => once('lugares', async () => buildIndex(await readJson('lugares')));
 const loadTiles = () => once('mapa', async () => {
   const data = await (await savedFile(FILES.mapa)).arrayBuffer();
@@ -77,7 +81,7 @@ const SHORT = new Map(Object.entries({ av: 'avenida', avda: 'avenida', pje: 'pas
 const SKIP = new Set(['de', 'del', 'la', 'las', 'los', 'el', 'en', 'calle', 'numero', 'n', 'nro', 'avenida', 'pasaje']);
 
 const words = (text) => String(text).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
-  .replace(/[^a-z0-9/]+/g, ' ').trim().split(' ').filter(Boolean).map((w) => SHORT.get(w) || w);
+  .replace(/½|(?<=\d) ?(?:y medio|medio|med)\b/g, ' 1/2').replace(/[^a-z0-9/]+/g, ' ').trim().split(' ').filter(Boolean).map((w) => SHORT.get(w) || w);
 
 /* Las cifras deben coincidir completas; las palabras, desde el comienzo. */
 const hasWord = (list, wanted) => list.some((w) => (/^\d/.test(wanted) ? w === wanted : w.startsWith(wanted)));
@@ -330,6 +334,36 @@ function snap(g, p, { heading = null, reach = 1, arrival = false } = {}) {
 }
 
 const roadName = (g, e) => g.names[g.name[e]] || (g.ref[e] ? `Ruta ${g.names[g.ref[e]]}` : '');
+
+/* Lugar del auto sobre la calzada y rumbo de la calle. Sin rumbo conocido, se usa el sentido del tránsito.
+   Devuelve null fuera de la zona, lejos de una calle o si el plano aún no se carga. */
+export function onRoad(position, heading) {
+  if (!streets || !inZone(position)) return null;
+  const hit = snap(streets, position, { heading });
+  if (!hit || hit.off > Math.min(30, Math.max(16, position.accuracy || 0))) return null;
+  const flags = streets.flags[hit.edge];
+  const back = (hit.bearing + 180) % 360;
+  const gap = (value) => Math.abs(turnBetween(value, heading === null ? 0 : heading));
+  let along = hit.bearing;
+  if ((flags & 3) === 2) along = back;
+  else if ((flags & 3) === 3 && gap(back) < gap(along)) along = back;
+  return { ...hit.point, bearing: along, aligned: heading !== null && gap(along) < 40 };
+}
+
+/* Nombres de calles que el mapa no trae y que se obtuvieron de las direcciones. */
+export async function zoneLabels() {
+  const { labels, names } = await loadStreets();
+  return labels.map(([name, deltas]) => {
+    let [x, y] = [0, 0];
+    const line = [];
+    for (let i = 0; i < deltas.length; i += 2) {
+      x += deltas[i];
+      y += deltas[i + 1];
+      line.push([x / 1e5, y / 1e5]);
+    }
+    return { name: names[name], line };
+  });
+}
 
 /* Calle por la que se circula y su límite de velocidad, si figura. */
 export async function roadAt(position) {
