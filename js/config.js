@@ -34,7 +34,7 @@ export const DEFAULTS = {
     unit: 'km/h',
     dashMap: 'waze',
     navApp: 'waze',
-    spotifyClientId: '', // identificador público de la app de Spotify; no es una clave secreta
+    spotifyClientId: '4db4ee896f3f441e84840b1b0292940d', // identificador público de la app de Spotify; no es una clave secreta
     shortcuts: { play: 'CarDash Play', next: 'CarDash Siguiente', prev: 'CarDash Anterior', siri: '' }
   },
   places: { home: null, work: null, favorites: [] },

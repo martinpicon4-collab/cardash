@@ -1183,7 +1183,7 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.1.0. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'));
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.1.1. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'));
     }
   };
 
