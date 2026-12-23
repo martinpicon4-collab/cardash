@@ -26,6 +26,7 @@ export const spotify = {
   silent: false, // Spotify está conectado, pero no informa ninguna canción
   report: '', // última respuesta de Spotify, para mostrarla en Ajustes
   source: '', // servicio gratuito que informó la canción
+  statsNote: '', // por qué stats.fm no entregó la canción
   before: null, // {title, minutes}: última canción informada por ListenBrainz cuando ya no es reciente
 
   /* Spotify rechazó la cuenta por no ser Premium: no se vuelve a consultar hasta conectar otra vez. */
@@ -235,7 +236,7 @@ async function coverOf(link) {
 /* Canción actual según stats.fm. Devuelve null si no hay nada sonando o si el perfil no lo muestra. */
 async function requestStats(user) {
   const response = await fetch(`${STATS_URL}/${encodeURIComponent(user)}/streams/current`, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
-  if (response.status === 404) throw new Error(`stats.fm no conoce al usuario «${user}».`);
+  if (response.status === 404) throw new Error(`stats.fm no conoce el perfil «${user}». Copia tu «Custom url».`);
   if (response.status === 401 || response.status === 403) throw new Error('Tu perfil de stats.fm no muestra la canción actual. Actívala en su privacidad.');
   if (!response.ok) throw new Error('stats.fm no está disponible. Prueba más tarde.');
   const { item } = await response.json();
@@ -244,15 +245,42 @@ async function requestStats(user) {
   const [id] = (track.externalIds && track.externalIds.spotify) || [];
   const link = /^[A-Za-z0-9]+$/.test(id || '') ? `https://open.spotify.com/track/${id}` : '';
   const [album] = track.albums || [];
+  /* La respuesta puede venir repetida: el avance se calcula desde la hora en que empezó la canción. */
+  const elapsed = Date.now() - Date.parse(item.date);
+  const progress = item.isPlaying === true && elapsed > item.progressMs && elapsed < track.durationMs ? elapsed : item.progressMs || 0;
+  const at = Date.now();
   const image = await coverOf(link) || (album && /^https:/.test(album.image) ? album.image : '');
   return {
-    id: link, title: track.name, artist: (track.artists || []).map((a) => a.name).join(', '), image, duration: track.durationMs || 0, progress: item.progressMs || 0, playing: item.isPlaying === true, minutes: 0, device: '', at: Date.now()
+    id: link, title: track.name, artist: (track.artists || []).map((a) => a.name).join(', '), image, duration: track.durationMs || 0, progress, playing: item.isPlaying === true, minutes: 0, device: '', at
   };
+}
+
+/* Describe el perfil escrito en Ajustes, para que se note si es de otra persona. */
+export async function describeStats(user) {
+  const read = async (path) => {
+    const response = await fetch(`${STATS_URL}/${encodeURIComponent(user)}${path}`, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    if (response.status === 404) throw new Error('No existe un perfil con esa dirección. Copia completo el código de «Custom url».');
+    if (!response.ok) throw new Error('stats.fm no respondió. Prueba más tarde.');
+    return response.json();
+  };
+  try {
+    const { item } = await read('');
+    const intro = `Perfil encontrado: «${item.displayName}».`;
+    if (item.privacySettings && item.privacySettings.currentlyPlaying === false) return `${intro} Su privacidad oculta la canción actual.`;
+    if (item.spotifyAuth && item.spotifyAuth.disabled) return `${intro} Perdió la conexión con Spotify: vuelve a entrar en stats.fm.`;
+    const recent = await read('/streams/recent').catch(() => ({ items: [] }));
+    const last = recent.items && recent.items[0];
+    if (!last || !last.track) return `${intro} Todavía no tiene canciones registradas a la vista.`;
+    return `${intro} Su última canción registrada es «${last.track.name}», del ${new Date(last.endTime).toLocaleDateString('es')}. Si no la escuchaste tú, es el perfil de otra persona.`;
+  } catch (error) {
+    return /stats\.fm|Custom url/.test(error.message) ? error.message : 'No se pudo consultar stats.fm.';
+  }
 }
 
 /* stats.fm va primero porque responde en el momento. ListenBrainz queda de respaldo. */
 async function refreshListening() {
   const { statsUser, listenUser } = settings();
+  if (!statsUser) spotify.statsNote = '';
   if (!statsUser) return refreshListenBrainz();
   ticket += 1;
   const mine = ticket;
@@ -260,12 +288,14 @@ async function refreshListening() {
   try {
     const playback = await requestStats(statsUser);
     if (!current()) return undefined;
+    spotify.statsNote = playback ? '' : 'stats.fm responde, pero no informa ninguna canción sonando en ese perfil.';
     if (!playback && listenUser) return refreshListenBrainz();
     Object.assign(spotify, { playback, source: 'stats.fm', before: null, error: '', loaded: true });
   } catch (error) {
     if (!current()) return undefined;
+    spotify.statsNote = /stats\.fm/.test(error.message) ? error.message : 'No se pudo consultar stats.fm.';
     if (listenUser) return refreshListenBrainz();
-    spotify.error = /stats\.fm/.test(error.message) ? error.message : 'No se pudo consultar la canción.';
+    spotify.error = spotify.statsNote;
   }
   changed();
   return undefined;
@@ -306,7 +336,7 @@ export function resetListening() {
   lastListenAfter = 0;
   ticket += 1;
   lastPoll = 0;
-  Object.assign(spotify, { playback: null, error: '', loaded: false, silent: false });
+  Object.assign(spotify, { playback: null, error: '', loaded: false, silent: false, statsNote: '', before: null });
   changed();
 }
 

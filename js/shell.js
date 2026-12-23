@@ -209,12 +209,15 @@ let page = 0;
 
 export const appLabel = (id) => (id === 'auto' ? settings().carName : APPS.find((app) => app.id === id).label);
 
+/* Mi Auto lleva el logo de la marca que aparece en el nombre que cada persona le puso. */
+const iconOf = (id) => (id === 'auto' && /\b(vw|volkswagen)\b/i.test(settings().carName) ? 'volkswagen' : id);
+
 function renderGrid(onOpen) {
   const pages = [];
   for (let i = 0; i < APPS.length; i += PER_PAGE) {
     pages.push(h('div', { class: 'page' }, APPS.slice(i, i + PER_PAGE).map((app) =>
       h('button', { class: 'app', onclick: () => onOpen(app.id) },
-        appTile(app.id),
+        appTile(iconOf(app.id)),
         h('span', { class: 'pill', 'data-label': app.id }, appLabel(app.id))))));
   }
   $('pages').replaceChildren(...pages);
@@ -236,7 +239,7 @@ function syncPage() {
 
 function renderDock(onOpen) {
   $('dock-apps').replaceChildren(...settings().dockApps.map((id) =>
-    h('button', { 'aria-label': appLabel(id), onclick: () => onOpen(id) }, appTile(id))));
+    h('button', { 'aria-label': appLabel(id), onclick: () => onOpen(id) }, appTile(iconOf(id)))));
 }
 
 /* ---------- Inicio ---------- */
@@ -278,7 +281,11 @@ export function startShell(onOpen) {
   bus.on('data:settings', () => {
     applyTheme();
     renderDock(onOpen);
-    document.querySelectorAll('[data-label="auto"]').forEach((el) => { el.textContent = settings().carName; });
+    document.querySelectorAll('[data-label="auto"]').forEach((el) => {
+      if (el.textContent === settings().carName) return;
+      el.textContent = settings().carName;
+      el.previousElementSibling.replaceWith(appTile(iconOf('auto')));
+    });
     $('clock').textContent = '';
     tick();
   });

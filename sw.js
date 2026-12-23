@@ -1,6 +1,6 @@
 /* CarDash: service worker.
    Al publicar cambios, sube el número de VERSION para renovar la copia sin conexión. */
-const VERSION = 'cardash-1.5.0';
+const VERSION = 'cardash-1.5.1';
 
 const LOCAL_FILES = [
   './',
