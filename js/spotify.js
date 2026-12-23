@@ -1,7 +1,8 @@
-/* CarDash: música. Hay dos formas de saber qué suena en Spotify:
+/* CarDash: música. Hay tres formas de saber qué suena en Spotify:
    1. La API oficial, que también permite controlar, pero exige Spotify Premium. El acceso usa PKCE:
       no hay servidor ni clave secreta, y los permisos se guardan solo en el iPhone.
-   2. ListenBrainz, gratuito: lee la cuenta de Spotify vinculada y publica la canción actual. Solo muestra. */
+   2. stats.fm, gratuito: informa la canción en el momento, si el perfil la muestra. Solo muestra.
+   3. ListenBrainz, gratuito: lee la cuenta de Spotify vinculada cada cierto tiempo. Solo muestra. */
 
 import { bus, store, settings } from './config.js';
 
@@ -10,8 +11,10 @@ const TOKEN_URL = 'https://accounts.spotify.com/api/token';
 const API_URL = 'https://api.spotify.com/v1/me/player';
 const SCOPES = 'user-read-playback-state user-modify-playback-state';
 const COVER_URL = 'https://open.spotify.com/oembed';
+const STATS_URL = 'https://api.stats.fm/api/v1/users';
 const LISTEN_URL = 'https://api.listenbrainz.org/1/user';
 const POLL_MS = 5000;
+const STATS_POLL_MS = 10000;
 const LISTEN_POLL_MS = 15000;
 const SILENT_POLL_MS = 60000; // Spotify no informó nada: se le vuelve a preguntar con menos frecuencia
 const RECENT_MS = 10 * 60000; // una canción anterior a esto ya no se muestra como la actual
@@ -22,13 +25,14 @@ export const spotify = {
   loaded: false,
   silent: false, // Spotify está conectado, pero no informa ninguna canción
   report: '', // última respuesta de Spotify, para mostrarla en Ajustes
+  source: '', // servicio gratuito que informó la canción
   before: null, // {title, minutes}: última canción informada por ListenBrainz cuando ya no es reciente
 
   /* Spotify rechazó la cuenta por no ser Premium: no se vuelve a consultar hasta conectar otra vez. */
   get free() { return store.get('spotifyFree'); },
   get connected() { return !spotify.free && Boolean(store.get('spotifySession')); },
-  /* ListenBrainz se usa siempre que Spotify no pueda decir qué suena. */
-  get listening() { return Boolean(settings().listenUser) && (!spotify.connected || spotify.silent); },
+  /* Los servicios gratuitos se usan siempre que Spotify no pueda decir qué suena. */
+  get listening() { return Boolean(settings().statsUser || settings().listenUser) && (!spotify.connected || spotify.silent); },
   get waitingLogin() { return Boolean(store.get('spotifyLogin')); },
 
   /* Esta dirección debe registrarse, idéntica, en el panel de desarrolladores de Spotify. */
@@ -228,8 +232,47 @@ async function coverOf(link) {
   return covers.get(link);
 }
 
-/* Canción actual según ListenBrainz. */
+/* Canción actual según stats.fm. Devuelve null si no hay nada sonando o si el perfil no lo muestra. */
+async function requestStats(user) {
+  const response = await fetch(`${STATS_URL}/${encodeURIComponent(user)}/streams/current`, { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+  if (response.status === 404) throw new Error(`stats.fm no conoce al usuario «${user}».`);
+  if (response.status === 401 || response.status === 403) throw new Error('Tu perfil de stats.fm no muestra la canción actual. Actívala en su privacidad.');
+  if (!response.ok) throw new Error('stats.fm no está disponible. Prueba más tarde.');
+  const { item } = await response.json();
+  if (!item || !item.track) return null;
+  const { track } = item;
+  const [id] = (track.externalIds && track.externalIds.spotify) || [];
+  const link = /^[A-Za-z0-9]+$/.test(id || '') ? `https://open.spotify.com/track/${id}` : '';
+  const [album] = track.albums || [];
+  const image = await coverOf(link) || (album && /^https:/.test(album.image) ? album.image : '');
+  return {
+    id: link, title: track.name, artist: (track.artists || []).map((a) => a.name).join(', '), image, duration: track.durationMs || 0, progress: item.progressMs || 0, playing: item.isPlaying === true, minutes: 0, device: '', at: Date.now()
+  };
+}
+
+/* stats.fm va primero porque responde en el momento. ListenBrainz queda de respaldo. */
 async function refreshListening() {
+  const { statsUser, listenUser } = settings();
+  if (!statsUser) return refreshListenBrainz();
+  ticket += 1;
+  const mine = ticket;
+  const current = () => mine === ticket && spotify.listening && settings().statsUser === statsUser;
+  try {
+    const playback = await requestStats(statsUser);
+    if (!current()) return undefined;
+    if (!playback && listenUser) return refreshListenBrainz();
+    Object.assign(spotify, { playback, source: 'stats.fm', before: null, error: '', loaded: true });
+  } catch (error) {
+    if (!current()) return undefined;
+    if (listenUser) return refreshListenBrainz();
+    spotify.error = /stats\.fm/.test(error.message) ? error.message : 'No se pudo consultar la canción.';
+  }
+  changed();
+  return undefined;
+}
+
+/* Canción actual según ListenBrainz. */
+async function refreshListenBrainz() {
   const user = settings().listenUser;
   ticket += 1;
   const mine = ticket;
@@ -249,6 +292,7 @@ async function refreshListening() {
     spotify.playback = track ? {
       id: link, title: track.track_name, artist: track.artist_name, image, duration: 0, progress: 0, playing: Boolean(now), minutes: Math.round(age / 60000), device: '', at: Date.now()
     } : null;
+    spotify.source = 'ListenBrainz';
     spotify.error = '';
     spotify.loaded = true;
   } catch (error) {
@@ -338,8 +382,8 @@ export function watchPlayback(visible) {
     if (!(spotify.connected || spotify.listening) || document.visibilityState !== 'visible' || !isVisible() || !navigator.onLine) return;
     const { playback } = spotify;
     const ended = playback && playback.playing && playback.duration > 0 && spotify.progress >= playback.duration;
-    const wait = spotify.listening ? LISTEN_POLL_MS : POLL_MS;
-    if (Date.now() - lastPoll < (ended ? 1500 : wait)) return;
+    const wait = !spotify.listening ? POLL_MS : settings().statsUser ? STATS_POLL_MS : LISTEN_POLL_MS;
+    if (Date.now() - lastPoll < (ended && !spotify.error ? (spotify.listening ? 4000 : 1500) : wait)) return;
     lastPoll = Date.now();
     const asks = spotify.connected && Date.now() >= pausedUntil && (!spotify.listening || Date.now() - askedAt >= SILENT_POLL_MS);
     if (asks) {

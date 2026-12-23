@@ -1,6 +1,6 @@
 /* CarDash: une los módulos con el marco, los servicios y el mapa. */
 
-import { APPS, bus, store, settings, saveSetting, uid, exportBackup, importBackup, factoryReset } from './config.js';
+import { APPS, bus, store, settings, saveSetting, cleanStatsUser, uid, exportBackup, importBackup, factoryReset } from './config.js';
 import { appTile, symbol } from './icons.js';
 import {
   $, h, fill, button, toast, modal, formatTime, applyTheme, showGps, startShell, showModule, showMain, setTabs, setActions, currentView, appLabel
@@ -384,7 +384,7 @@ function nowPlaying(host) {
       action = openMusicSettings;
     } else if (spotify.connected || spotify.listening) {
       heading = spotify.error || !spotify.loaded ? 'Spotify' : spotify.listening ? 'Esperando la canción' : 'Nada en reproducción';
-      detail = spotify.error || (!spotify.loaded ? 'Consultando…' : spotify.listening ? (spotify.before ? `La última informada fue «${spotify.before.title}», hace ${agoText(spotify.before.minutes)}.` : 'ListenBrainz puede tardar varios minutos.') : settings().listenUser ? 'Abre Spotify y pon una canción.' : 'Si es gratuito, falta tu usuario de ListenBrainz.');
+      detail = spotify.error || (!spotify.loaded ? 'Consultando…' : spotify.listening ? (spotify.before ? `La última informada fue «${spotify.before.title}», hace ${agoText(spotify.before.minutes)}.` : settings().statsUser ? 'Pon una canción en Spotify. Tu perfil de stats.fm debe mostrar lo que escuchas.' : 'ListenBrainz puede tardar varios minutos.') : 'Si es gratuito, falta tu usuario de stats.fm.');
       action = () => openLink(links.spotify());
     }
 
@@ -406,9 +406,9 @@ function nowPlaying(host) {
     }
     const brand = h('span', { class: 'brand' }, spotifyLogo(), 'Spotify');
     let foot = null;
-    if (track) foot = h('div', { class: 'now-foot' }, brand, h('span', { class: 'muted ellipsis', role: 'status' }, spotify.error || track.device || (spotify.listening ? (track.playing ? 'Vía ListenBrainz' : `Anterior, hace ${agoText(track.minutes)}`) : '')));
+    if (track) foot = h('div', { class: 'now-foot' }, brand, h('span', { class: 'muted ellipsis', role: 'status' }, spotify.error || track.device || (spotify.listening ? (track.playing ? `Vía ${spotify.source}` : spotify.source === 'stats.fm' ? 'En pausa' : `Anterior, hace ${agoText(track.minutes)}`) : '')));
     else if (!onRadio && spotify.free && !spotify.listening) foot = button({ label: 'Ver la canción gratis', kind: 'primary', onclick: openMusicSettings });
-    else if (!onRadio && spotify.connected && spotify.loaded && !settings().listenUser) foot = button({ label: 'Escribir mi usuario', kind: 'primary', onclick: openMusicSettings });
+    else if (!onRadio && spotify.connected && spotify.loaded && !spotify.listening) foot = button({ label: 'Escribir mi usuario', kind: 'primary', onclick: openMusicSettings });
     else if (!onRadio && !spotify.connected && !spotify.listening) foot = button({ label: 'Conectar Spotify', kind: 'primary', onclick: startSpotify });
 
     host.classList.toggle('playing', radio.state === 'playing');
@@ -1203,12 +1203,20 @@ function ajustes(body) {
       }), help);
       const connected = spotify.connected;
       fill(body, title('Ver la canción con Spotify gratuito'), h('div', { class: 'list' },
-        row('1. Crear la cuenta gratis', button({ label: 'Abrir ListenBrainz', onclick: () => openLink('https://listenbrainz.org/login/musicbrainz/') }), 'ListenBrainz es un servicio libre que lee qué suena en tu Spotify. Las canciones que escuchas quedan públicas en tu perfil.'),
+        row('1. Entrar con tu Spotify', button({ label: 'Abrir stats.fm', onclick: () => openLink('https://stats.fm/') }), 'stats.fm es un servicio externo gratuito que lee qué suena en tu Spotify. Cualquiera que conozca tu usuario puede ver lo que tu perfil muestra.'),
+        row('2. Mostrar la canción actual', null, 'En stats.fm, abre la privacidad de tu perfil y deja visible lo que escuchas ahora. Puedes ocultar todo lo demás.'),
+        row('3. Tu usuario', textField('Usuario de stats.fm', current.statsUser, (value, input) => {
+          saveSetting('statsUser', cleanStatsUser(value));
+          input.value = settings().statsUser;
+          resetListening();
+        }), (spotify.listening && current.statsUser && spotify.error) || 'Escríbelo igual que en stats.fm, o pega el enlace de tu perfil.')),
+      title('Respaldo con ListenBrainz'), h('div', { class: 'list' },
+        row('1. Crear la cuenta gratis', button({ label: 'Abrir ListenBrainz', onclick: () => openLink('https://listenbrainz.org/login/musicbrainz/') }), 'Opcional. Se usa cuando stats.fm no informa nada y puede tardar varios minutos. Las canciones que escuchas quedan públicas en tu perfil.'),
         row('2. Vincular Spotify', button({ label: 'Vincular', onclick: () => openLink('https://listenbrainz.org/settings/music-services/details/') }), 'En Spotify, elige la opción que registra lo que escuchas.'),
         row('3. Tu usuario', textField('Usuario de ListenBrainz', current.listenUser, (value) => {
           saveSetting('listenUser', value);
           resetListening();
-        }), (spotify.listening && spotify.error) || 'Escríbelo igual que en ListenBrainz. Los botones de la música usan los Atajos de más abajo.')),
+        }), (spotify.listening && !current.statsUser && spotify.error) || 'Escríbelo igual que en ListenBrainz. Los botones de la música usan los Atajos de más abajo.')),
       title('Spotify Premium'), h('div', { class: 'list' },
         row('Client ID', textField('Client ID de Spotify', current.spotifyClientId, (value) => {
           saveSetting('spotifyClientId', value);
@@ -1235,7 +1243,7 @@ function ajustes(body) {
         field('siri', 'Atajo del módulo Voz', 'Opcional. Por ejemplo, uno que use «Dictar texto».')));
     } else {
       fill(body, h('div', { class: 'list' },
-        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.4.1. Las versiones nuevas se instalan solas al abrir la app.'),
+        row('Actualizar CarDash', button({ label: 'Buscar', onclick: () => checkUpdate(true) }), 'Versión 1.5.0. Las versiones nuevas se instalan solas al abrir la app.'),
         row('Mapa sin conexión', zoneState.ready || zoneState.busy ? null : button({ label: 'Continuar', onclick: loadZone }), zoneText()),
         row('Exportar respaldo', button({ label: 'Exportar', onclick: saveBackup }), 'Incluye contactos y direcciones. Guárdalo en un lugar privado.'),
         row('Importar respaldo', button({
@@ -1259,7 +1267,7 @@ function ajustes(body) {
             window.location.reload();
           }
         }), 'Exporta un respaldo antes si quieres conservar algo.')),
-      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.4.1. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
+      h('p', { class: 'muted small', style: 'margin-top:12px' }, 'CarDash 1.5.0. Proyecto personal, sin relación con Apple ni con las marcas de las apps que abre.'),
       h('p', { class: 'muted small', style: 'margin-top:6px' }, 'Mapa y calles: © colaboradores de OpenStreetMap (ODbL), © OpenMapTiles, OpenFreeMap y Overture Maps. Edificios: OpenStreetMap, Microsoft y Google Open Buildings (ODbL). Direcciones y nombres agregados: OpenAddresses (CC BY 4.0). Rutas fuera de la Región del Maule: OSRM. Mapa dibujado con MapLibre.'));
     }
   };

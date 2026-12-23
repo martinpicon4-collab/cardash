@@ -36,6 +36,7 @@ export const DEFAULTS = {
     view3d: true,
     voiceGuide: true,
     spotifyClientId: '4db4ee896f3f441e84840b1b0292940d', // identificador público de la app de Spotify; no es una clave secreta
+    statsUser: '', // usuario de stats.fm: muestra al instante la canción de un Spotify gratuito
     listenUser: '', // usuario de ListenBrainz: muestra la canción aunque Spotify sea gratuito
     shortcuts: { play: 'CarDash Play', next: 'CarDash Siguiente', prev: 'CarDash Anterior', siri: '' }
   },
@@ -99,6 +100,9 @@ function conform(value, base) {
   return typeof value === typeof base ? value : base;
 }
 
+/* Acepta el usuario, con o sin arroba, y el enlace del perfil. */
+export const cleanStatsUser = (text) => text.trim().replace(/^.*stats\.fm\/(?:user\/)?/i, '').replace(/^@/, '').split(/[/?#]/)[0].slice(0, 64);
+
 function cleanSettings(raw) {
   const settings = conform(raw, DEFAULTS.settings);
   const ids = APPS.map((app) => app.id);
@@ -107,6 +111,7 @@ function cleanSettings(raw) {
   if (!['km/h', 'mph'].includes(settings.unit)) settings.unit = 'km/h';
   if (!['cardash', 'waze'].includes(settings.guide)) settings.guide = 'cardash';
   settings.spotifyClientId = settings.spotifyClientId.trim() || DEFAULTS.settings.spotifyClientId;
+  settings.statsUser = cleanStatsUser(settings.statsUser);
   settings.listenUser = settings.listenUser.trim().slice(0, 64);
   settings.dockApps = DEFAULTS.settings.dockApps.map((fallback, i) =>
     (ids.includes(settings.dockApps[i]) ? settings.dockApps[i] : fallback));
